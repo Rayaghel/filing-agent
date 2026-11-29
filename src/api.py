@@ -99,6 +99,50 @@ def backtest():
     return _read(PROCESSED_DIR / "backtest.json")
 
 
+@app.post("/api/scenario")
+def scenario(body: dict):
+    """Driver what-if: {"commodity": "copper", "changes": {"dollar": 0.05, ...}} or {"price": 4.2}.
+    Returns the implied 12-month price and how each exposed company's valuation changes."""
+    from src import drivers
+    from src.valuation import opportunity, revalue
+    key = body.get("commodity")
+    fc_path = PROCESSED_DIR / "commodities" / f"{key}.json"
+    if key not in COMMODITIES or not fc_path.exists():
+        raise HTTPException(404, "Unknown commodity")
+    fc = json.loads(fc_path.read_text())
+    info = fc.get("drivers") or {}
+    spot = fc["spot"]
+    if body.get("price"):
+        price = float(body["price"])
+    elif info.get("attribution"):
+        changes = {k: float(v) for k, v in (body.get("changes") or {}).items() if v not in (None, "")}
+        att = info["attribution"]
+        price = drivers.scenario_price(spot, att.get("betas_12m") or att["betas"], changes)
+    else:
+        raise HTTPException(400, "No driver model for this commodity; send a price instead")
+    scr = _read(PROCESSED_DIR / "screener.json")
+    rows = {r["ticker"]: r for r in scr["rows"]}
+    out = []
+    for p in sorted((PROCESSED_DIR / "companies").glob("*.json")):
+        c = json.loads(p.read_text())
+        share = (c.get("mix") or {}).get(key, 0)
+        if share <= 0:
+            continue
+        base = revalue(c, {})
+        new = revalue(c, {key: price})
+        if not base or not new:
+            continue
+        r = rows.get(c["ticker"], {})
+        out.append({"ticker": c["ticker"], "name": c["name"], "share": share, "quality": r.get("quality"),
+                    "value_now": r.get("value"), "value_scenario": new["value_score"],
+                    "fwd_ev_now": base["forward_ev_to_ebitda"], "fwd_ev_scenario": new["forward_ev_to_ebitda"],
+                    "ebitda_change": (new["forward_ebitda"] / base["forward_ebitda"] - 1)
+                    if base["forward_ebitda"] and base["forward_ebitda"] > 0 and new["forward_ebitda"] is not None else None,
+                    "opportunity_scenario": opportunity(r.get("quality"), new["value_score"])})
+    out.sort(key=lambda x: -x["share"])
+    return {"commodity": key, "spot": spot, "price": price, "change": price / spot - 1, "companies": out}
+
+
 @app.get("/api/glossary")
 def get_glossary():
     return glossary.as_dict()

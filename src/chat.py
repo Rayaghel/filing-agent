@@ -205,7 +205,25 @@ def commodity_sheet(key: str) -> dict:
         "anchors": d.get("anchors"),
         "backtest_mape": {k: {h: x["mape"] for h, x in v.items()} for k, v in d["backtest"].items()},
         "last_24_months": dict(zip(d["history"]["dates"][-24:], d["history"]["close"][-24:])),
+        "drivers": _drivers_brief(d.get("drivers")),
     })
+
+
+def _drivers_brief(dr: dict | None) -> dict | None:
+    """Macro drivers: latest readings, 3/12-month attribution and the driver model's verdict."""
+    if not dr or not dr.get("drivers"):
+        return None
+    att = dr["attribution"]
+    return {
+        "as_of": dr["as_of"],
+        "latest": [{k: x[k] for k in ("label", "value", "change_3m", "change_kind", "effect_3m")} for x in dr["drivers"]],
+        "explained_share_r2": att["r2"],
+        "last_12m": att["explain_12m"], "last_3m": att["explain_3m"],
+        "driver_model_12m_forecast_log_change": dr["forecast"]["horizons"].get("12"),
+        "driver_model_beats_no_change": dr["use_in_forward"],
+        "backtest_mape_12m": {"driver_model": dr["backtest"]["drivers"]["12"]["mape"],
+                              "no_change": dr["backtest"]["random_walk"]["12"]["mape"]},
+    }
 
 
 def run_tool(name: str, args: dict) -> dict:

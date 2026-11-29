@@ -256,3 +256,10 @@ hr { border: 0; border-top: 1px solid var(--border); margin: var(--s-4) 0; }
 }
 .tip-close:hover { color: var(--text-primary); }
 .tip-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ---------- Scenario sliders ---------- */
+.sliders { display: grid; gap: var(--s-3); align-content: start; }
+.slider { display: grid; gap: 4px; font-size: var(--text-sm); }
+.slider span { display: flex; justify-content: space-between; gap: var(--s-2); color: var(--text-secondary); }
+.slider b { color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.slider input[type="range"] { width: 100%; accent-color: var(--accent); }

@@ -146,7 +146,25 @@ def forecast_commodity(key: str) -> dict:
 
     bt = backtest(logp, anchor_log)
 
+    # Macro-driver model (copper, gold): explains moves; joins the forecast only if
+    # its own backtest beats "no change" at 12 months.
+    driver_info, driver_model = None, None
+    from src import drivers
+    if key in drivers.COMMODITY_DRIVERS:
+        try:
+            driver_info = drivers.analyse(key)
+            hz = {int(h): v for h, v in driver_info["forecast"]["horizons"].items()}
+            if hz:
+                driver_model = {"label": "Driver model (macro leading indicators)", "months": months,
+                                "mean": [round(x, 4) for x in drivers.path_from_horizons(spot, hz)],
+                                "use_in_forward": driver_info["use_in_forward"],
+                                "backtest": driver_info["backtest"]}
+        except Exception as e:  # data source hiccup: keep the other models
+            driver_info = {"error": str(e)}
+
     base_candidates = [float(ar_mean[-1]), float(mr_mean[-1])] + ([curve_12] if curve_12 else [])
+    if driver_model and driver_model["use_in_forward"]:
+        base_candidates.append(driver_model["mean"][-1])
     scenarios = {
         "bear": float(ar_lo[-1]),
         "base": float(np.mean(base_candidates)),
@@ -154,7 +172,9 @@ def forecast_commodity(key: str) -> dict:
         "horizon_months": HORIZON,
         "method": "Bear/bull = lower/upper edge of the ARIMA 80% band at 12 months "
                   "(roughly a 1-in-10 outcome each side); base = average of the ARIMA, "
-                  "mean-reversion and futures-curve 12-month points.",
+                  "mean-reversion and futures-curve 12-month points"
+                  + (", plus the driver model (it beat 'no change' in its backtest)."
+                     if driver_model and driver_model["use_in_forward"] else "."),
     }
 
     return {
@@ -175,7 +195,9 @@ def forecast_commodity(key: str) -> dict:
                 "half_life_months": round(half_life, 1) if half_life else None,
             },
             "futures": {"label": "Futures curve (market-implied)", "points": curve},
+            **({"drivers": driver_model} if driver_model else {}),
         },
+        "drivers": driver_info,
         "anchors": anchors,
         "backtest": bt,
         "scenarios": scenarios,
@@ -220,6 +242,17 @@ def time_travel(key: str, months_back: int, horizon: int = HORIZON) -> dict:
                   "lo80": ar_lo.round(4).tolist(), "hi80": ar_hi.round(4).tolist()},
         "mean_reversion": {"label": "Mean reversion", "mean": mr_mean.round(4).tolist()},
     }
+    from src import drivers
+    if key in drivers.COMMODITY_DRIVERS:
+        try:
+            panel = drivers.load_panel(key)
+            if as_of in panel["months"]:
+                fc = drivers.forecast_as_of(panel, panel["months"].index(as_of))
+                if fc:
+                    models["drivers"] = {"label": "Driver model",
+                                         "mean": [round(x, 4) for x in drivers.path_from_horizons(start_price, fc)][:horizon]}
+        except Exception:
+            pass
     for m in models.values():
         m["score"] = score(m["mean"])
     inside = [lo <= a <= hi for a, lo, hi in zip(actual, ar_lo, ar_hi)]

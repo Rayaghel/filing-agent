@@ -70,6 +70,8 @@ def forward_price(forecast: dict) -> float | None:
         return None
     m = forecast["models"]
     paths = [m["arima"]["mean"], m["mean_reversion"]["mean"]]
+    if (m.get("drivers") or {}).get("use_in_forward"):
+        paths.append(m["drivers"]["mean"])
     fut = [p["price"] for p in m.get("futures", {}).get("points", [])][:12]
     avgs = [sum(p) / len(p) for p in paths if p]
     if fut:
@@ -259,3 +261,24 @@ def quality_scores(rows: list[dict]) -> dict:
 
 def opportunity(quality: int | None, value: int | None) -> bool:
     return quality is not None and value is not None and quality >= OPPORTUNITY_QUALITY and value >= OPPORTUNITY_VALUE
+
+
+def revalue(company: dict, forward_prices: dict) -> dict | None:
+    """Recompute a company's forward EBITDA, multiples and value score with some
+    commodities' forward prices replaced (scenario analysis). Uses the stored
+    analysis, so it is instant and needs no network."""
+    v = company.get("valuation")
+    if not v or not v.get("decks"):
+        return None
+    mix = {k: s for k, s in (company.get("mix") or {}).items() if k in v["decks"]}
+    long_run = {k: d["long_run"] for k, d in v["decks"].items()}
+    forward = {k: d["forward_12m"] or d["spot"] for k, d in v["decks"].items()}
+    forward.update({k: p for k, p in forward_prices.items() if k in forward})
+    views = earnings_views(company["flows"], mix, v["embedded_prices"], long_run, forward,
+                           v.get("production_change") or 0.0)
+    mkt = company["market"]
+    mult = multiples(views, mkt.get("ev_usd"), mkt.get("market_cap_usd"), company["fx_to_usd"])
+    vs = value_score(mult, v.get("history_percentile"))
+    return {"forward_ebitda": (views.get("forward") or {}).get("ebitda"),
+            "forward_ev_to_ebitda": (mult.get("forward") or {}).get("ev_to_ebitda"),
+            "value_score": vs["score"]}

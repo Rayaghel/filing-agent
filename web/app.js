@@ -774,8 +774,11 @@ async function renderCommodity(key) {
             const best = (h) => Math.min(...["random_walk", "arima", "mean_reversion"].map((x) => bt[x][h].mape ?? 9));
             return `<tr><td>${term(m, mm[m].label)}</td>${["3", "6", "12"].map((h) => `<td style="${bt[m][h].mape === best(h) ? "font-weight:700" : ""}">${pct(bt[m][h].mape, 1)}</td>`).join("")}<td>${bt[m]["12"].direction_hit_rate === null ? "—" : pct(bt[m]["12"].direction_hit_rate)}</td></tr>`;
           }).join("")}
+          ${mm.drivers ? (() => { const b = mm.drivers.backtest; return `<tr><td>${term("driver_model", "Driver model")}</td>${["3", "6", "12"].map((h) =>
+            `<td>${pct(b.drivers[h].mape, 1)} <span class="xs muted">vs ${pct(b.random_walk[h].mape, 1)}</span></td>`).join("")}<td>${pct(b.drivers["12"].direction_hit_rate)}</td></tr>`; })() : ""}
         </tbody></table></div>
-        <p class="xs muted" style="margin:10px 0 0">Bold = best at that horizon. If nothing beats the random walk by much, that's the honest answer: commodity prices are hard to forecast. ${d.anchors ? "Note: the mean-reversion backtest uses today's incentive-price estimate, which flatters it slightly (look-ahead)." : ""}</p>
+        <p class="xs muted" style="margin:10px 0 0">Bold = best at that horizon. If nothing beats the random walk by much, that's the honest answer: commodity prices are hard to forecast. ${d.anchors ? "Note: the mean-reversion backtest uses today's incentive-price estimate, which flatters it slightly (look-ahead)." : ""}
+        ${mm.drivers ? `The driver model is tested on its own dates over the last ~5 years; "vs" shows no-change over those same dates. It ${mm.drivers.use_in_forward ? "<b>beat no-change at 12 months, so it is part of the base case and forward valuations</b>" : "<b>did not beat no-change, so it is shown but not used in valuations</b>"}.` : ""}</p>
       </div>
       <div class="card">
         <div class="card-head"><h2>Models explained</h2></div>
@@ -790,7 +793,7 @@ async function renderCommodity(key) {
         </div>
       </div>
     </section>
-    <section class="card"><div class="callout">Coming next: a VAR / XGBoost driver model (US dollar, China PMI, LME/COMEX/SHFE inventories) and an LLM-collected table of published bank forecasts with sources.</div></section>`;
+    ${d.drivers && d.drivers.drivers ? driversCards(d, dp) : `<section class="card"><div class="callout">Driver analysis (dollar, rates, China demand) is available for copper and gold so far.</div></section>`}`;
 
   const histN = 60;
   const hd = d.history.dates.slice(-histN).map((x) => x.slice(0, 7));
@@ -817,12 +820,118 @@ async function renderCommodity(key) {
       { name: "ARIMA", type: "line", data: pad(mm.arima.mean), showSymbol: false, color: series(1), lineStyle: { width: 2 } },
       { name: "Mean reversion", type: "line", data: pad(mm.mean_reversion.mean), showSymbol: false, color: series(2), lineStyle: { width: 2 } },
       { name: "Random walk", type: "line", data: pad(mm.random_walk.mean), showSymbol: false, color: css("--text-tertiary"), lineStyle: { width: 1.5, type: "dashed" } },
+      ...(mm.drivers ? [{ name: "Driver model", type: "line", data: pad(mm.drivers.mean), showSymbol: false, color: series(7), lineStyle: { width: 2 } }] : []),
       ...(mm.futures.points.length ? [{ name: "Futures", type: "line", data: x.map((m) => fut[m] ?? null), connectNulls: true,
         color: series(3), symbolSize: 8, lineStyle: { width: 2 } }] : []),
     ],
-    legend: { data: ["History", "ARIMA", "Mean reversion", "Random walk", ...(mm.futures.points.length ? ["Futures"] : [])] },
+    legend: { data: ["History", "ARIMA", "Mean reversion", "Random walk", ...(mm.futures.points.length ? ["Futures"] : []), ...(mm.drivers ? ["Driver model"] : [])] },
   });
   setupTimeTravel(key, dp);
+  if (d.drivers && d.drivers.drivers) setupDrivers(d, dp);
+}
+
+/* ---------------- drivers & scenarios ---------------- */
+const fmtDriverChange = (x) => x.change_3m === null || x.change_3m === undefined ? "—"
+  : x.change_kind === "pct" ? pct(x.change_3m, 1) : `${x.change_3m > 0 ? "+" : ""}${x.change_3m.toFixed(2)} pts`;
+
+function driversCards(d, dp) {
+  const D = d.drivers, att = D.attribution, e12 = att.explain_12m, e3 = att.explain_3m;
+  const label = Object.fromEntries(D.drivers.map((x) => [x.driver, x.label]));
+  const effect = (v) => v === null || v === undefined ? "—"
+    : `<span class="badge ${Math.abs(v) < 0.005 ? "" : v > 0 ? "good" : "bad"}">${Math.abs(v) < 0.005 ? "≈ 0" : (v > 0 ? "▲ " : "▼ ") + pct(Math.abs(v), 1)}</span>`;
+  const sliders = D.drivers.map((x) => {
+    const isPct = x.change_kind === "pct";
+    const [min, max, step] = isPct ? [-30, 30, 1] : x.driver === "vix" ? [-15, 30, 1] : [-2, 2, 0.25];
+    return `<label class="slider"><span>${esc(x.label)} <b id="sv-${x.driver}">0${isPct ? "%" : ""}</b></span>
+      <input type="range" id="s-${x.driver}" data-driver="${x.driver}" data-pct="${isPct ? 1 : 0}" min="${min}" max="${max}" step="${step}" value="0"></label>`;
+  }).join("");
+  return `
+  <section class="card">
+    <div class="card-head"><div><h2>${term("drivers", "What's driving " + d.label.toLowerCase())}</h2>
+      <p class="muted small">Monthly macro data from FRED, as of ${D.as_of}. Effect = how much each driver's last-3-month move pushed the price, using the historical relationship (${term("attribution", "attribution")}, R² ${att.r2.toFixed(2)}).</p></div></div>
+    <div class="table-wrap"><table class="data"><thead><tr><th>Driver</th><th>Latest</th><th>3-month change</th><th>Effect on price</th><th style="text-align:left">Why it matters</th></tr></thead><tbody>
+      ${D.drivers.map((x) => `<tr><td>${esc(x.label)}${x.lag_months ? ` <span class="xs muted">(${x.lag_months}m publication lag)</span>` : ""}</td>
+        <td>${x.value > 1e6 ? money(x.value) : num(x.value, 2)}${x.unit === "%" ? "%" : ""}</td><td>${fmtDriverChange(x)}</td><td>${effect(x.effect_3m)}</td>
+        <td style="text-align:left;white-space:normal;min-width:240px" class="small muted">${esc(x.why)}</td></tr>`).join("")}
+    </tbody></table></div>
+    <div class="grid grid-2" style="margin-top:16px">
+      <div><h3>Why the price moved over 12 months</h3>
+        <p class="small muted" style="margin:4px 0 8px">${e12.from} → ${e12.to}: actual ${pct(e12.actual, 1)}. Uses 12-month relationships (R² ${(att.r2_12m ?? att.r2).toFixed(2)}, flattered by overlapping windows). The grey bar is what these drivers don't explain (supply news, positioning, sentiment).</p>
+        <div class="chart" id="attrChart" style="height:260px"></div></div>
+      <div><h3>Last 3 months</h3>
+        <p class="small muted" style="margin:4px 0 8px">${e3.from} → ${e3.to}: actual ${pct(e3.actual, 1)}, of which drivers explain ${pct(e3.actual - e3.unexplained, 1)}.</p>
+        <div class="stack small">${Object.entries(e3.contributions).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])).map(([k, v]) =>
+          `<div class="row" style="justify-content:space-between"><span>${esc(label[k])}</span>${effect(v)}</div>`).join("")}
+          <div class="row" style="justify-content:space-between"><span class="muted">Not explained</span><span class="badge">${pct(e3.unexplained, 1)}</span></div></div>
+        <p class="xs muted" style="margin-top:12px">${esc(D.notes)}</p></div>
+    </div>
+  </section>
+  <section class="card">
+    <div class="card-head"><div><h2>${term("scenario", "Scenario")}: what if the drivers move?</h2>
+      <p class="muted small">Set 12-month changes, or pick a preset. The price comes from how ${d.label.toLowerCase()} has actually reacted to 12-month driver moves over the last 10 years, and every exposed company is re-valued with it.
+      Sometimes history disagrees with the textbook (for example, gold has not reliably risen with inflation expectations lately); the scenario shows what the data says.</p></div></div>
+    <div class="row" id="presetRow" style="margin-bottom:12px">${Object.keys(D.presets).map((p) => `<button class="chip-btn" data-preset="${esc(p)}">${esc(p)}</button>`).join("")}
+      <button class="chip-btn" data-preset="">Reset</button></div>
+    <div class="grid grid-2">
+      <div class="sliders">${sliders}</div>
+      <div><div class="stat"><div class="stat-label">${d.label} in 12 months under this scenario</div>
+        <div class="stat-value num" id="scPrice">${num(d.spot, dp)}</div><div class="stat-sub" id="scChange">no change from spot ${num(d.spot, dp)}</div></div>
+        <div class="table-wrap" style="margin-top:12px"><table class="data" id="scTable"></table></div>
+        <p class="xs muted" id="scNote" style="margin:8px 0 0"></p></div>
+    </div>
+  </section>`;
+}
+
+function setupDrivers(d, dp) {
+  const D = d.drivers, att = D.attribution;
+  const names = Object.keys(att.explain_12m.contributions);
+  const label = Object.fromEntries(D.drivers.map((x) => [x.driver, x.label.replace(/ \(.*\)/, "")]));
+  const vals = [...names.map((n) => +(att.explain_12m.contributions[n] * 100).toFixed(1)), +(att.explain_12m.unexplained * 100).toFixed(1)];
+  baseChart($("#attrChart"), {
+    legend: false, grid: { left: 8, right: 16, top: 8, bottom: 8, containLabel: true },
+    tooltip: { trigger: "item", formatter: (p) => `${p.name}: ${p.value > 0 ? "+" : ""}${p.value}%` },
+    xAxis: { type: "value", axisLabel: { formatter: "{value}%" } },
+    yAxis: { type: "category", data: [...names.map((n) => label[n]), "Not explained"], inverse: true },
+    series: [{ type: "bar", data: vals.map((v, i) => ({ value: v, itemStyle: { color: i === vals.length - 1 ? css("--axis") : v >= 0 ? css("--good") : css("--critical"),
+      borderRadius: v >= 0 ? [0, 4, 4, 0] : [4, 0, 0, 4] } })), barMaxWidth: 18 }],
+  });
+  if (state.status.static) {
+    $("#scNote").textContent = "Scenarios need the live server; this snapshot is read-only.";
+  }
+  const read = () => Object.fromEntries([...document.querySelectorAll("[data-driver]")].map((s) => {
+    const v = +s.value;
+    $(`#sv-${s.dataset.driver}`).textContent = `${v > 0 ? "+" : ""}${v}${s.dataset.pct === "1" ? "%" : s.dataset.driver === "vix" ? " pts" : " pp"}`;
+    return [s.dataset.driver, s.dataset.pct === "1" ? v / 100 : v];
+  }));
+  let timer = null;
+  const run = () => {
+    const changes = read();
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      if (state.status.static) return;
+      try {
+        const r = await api("/api/scenario", { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ commodity: d.key, changes }) });
+        $("#scPrice").textContent = num(r.price, dp);
+        $("#scChange").textContent = `${pct(r.change, 1)} vs spot ${num(r.spot, dp)}`;
+        $("#scTable").innerHTML = `<thead><tr><th>Company</th><th>Share</th><th>EBITDA</th><th>Fwd EV/EBITDA</th><th>Value</th></tr></thead><tbody>
+          ${r.companies.slice(0, 10).map((x) => `<tr><td><a href="#/company/${x.ticker}">${x.ticker}</a>${x.opportunity_scenario ? ` <span class="badge watch">●</span>` : ""}</td>
+            <td>${pct(x.share)}</td><td class="${x.ebitda_change < 0 ? "neg" : ""}">${x.ebitda_change === null ? "—" : (x.ebitda_change > 0 ? "+" : "") + pct(x.ebitda_change)}</td>
+            <td>${mult(x.fwd_ev_now)} → ${mult(x.fwd_ev_scenario)}</td><td>${x.value_now ?? "—"} → <b>${x.value_scenario ?? "—"}</b></td></tr>`).join("")}</tbody>`;
+        $("#scNote").textContent = `● = would pass the opportunity rule in this scenario. Only the forward view changes; normalised (long-run) valuation is unaffected by a 12-month scenario.`;
+      } catch (e) { $("#scNote").textContent = e.message; }
+    }, 250);
+  };
+  document.querySelectorAll("[data-driver]").forEach((s) => s.oninput = run);
+  $("#presetRow").querySelectorAll("[data-preset]").forEach((b) => b.onclick = () => {
+    const p = D.presets[b.dataset.preset] || {};
+    document.querySelectorAll("[data-driver]").forEach((s) => {
+      const v = p[s.dataset.driver] ?? 0;
+      s.value = s.dataset.pct === "1" ? Math.round(v * 100) : v;
+    });
+    run();
+  });
+  run();
 }
 
 /* ---------------- time travel ---------------- */
@@ -868,11 +977,12 @@ async function drawTimeTravel(key, monthsBack, dp) {
       { name: "ARIMA", type: "line", data: pad(m.arima.mean), showSymbol: false, color: series(1), lineStyle: { width: 2 } },
       { name: "Mean reversion", type: "line", data: pad(m.mean_reversion.mean), showSymbol: false, color: series(2), lineStyle: { width: 2 } },
       { name: "Random walk", type: "line", data: pad(m.random_walk.mean), showSymbol: false, color: css("--text-tertiary"), lineStyle: { width: 1.5, type: "dashed" } },
+      ...(m.drivers ? [{ name: "Driver model", type: "line", data: pad(m.drivers.mean), showSymbol: false, color: series(3), lineStyle: { width: 2 } }] : []),
     ],
-    legend: { data: ["Known then", "What happened", "ARIMA", "Mean reversion", "Random walk"] },
+    legend: { data: ["Known then", "What happened", "ARIMA", "Mean reversion", "Random walk", ...(m.drivers ? ["Driver model"] : [])] },
   });
   const realised = t.actual.length;
-  const order = ["random_walk", "arima", "mean_reversion"];
+  const order = ["random_walk", "arima", "mean_reversion", ...(m.drivers ? ["drivers"] : [])];
   const dir = (s) => s.direction_correct === null ? "—" : s.direction_correct ? `<span class="badge good">▲ right</span>` : `<span class="badge bad">▼ wrong</span>`;
   $("#ttResults").innerHTML = `
     <div class="grid grid-2" style="margin-bottom:12px">

@@ -73,11 +73,45 @@ def stock_quote(ticker: str) -> dict:
     }
 
 
+YAHOO_PERIOD = "https://query1.finance.yahoo.com/v8/finance/chart/{sym}?period1={a}&period2={b}&interval=1d"
+
+
+def monthly_from_daily(symbol: str, start_year: int = 2000) -> dict:
+    """Month-end closes built from daily data.
+
+    Yahoo's own monthly bars (and range=max) skip roughly one month in seven for
+    futures, so we fetch daily prices in 5-year windows and take each month's last close.
+    """
+    import calendar
+    by_month: dict[str, tuple[str, float]] = {}
+    year = start_year
+    this_year = datetime.now(timezone.utc).year
+    while year <= this_year:
+        a = calendar.timegm((year, 1, 1, 0, 0, 0))
+        b = calendar.timegm((min(year + 5, this_year + 1), 1, 1, 0, 0, 0))
+        recent = year + 5 > this_year
+        data = http.get(YAHOO_PERIOD.format(sym=symbol, a=a, b=b), max_age_hours=6 if recent else 24 * 30)
+        res = (data.get("chart") or {}).get("result") or []
+        if res:
+            r = res[0]
+            closes = (r.get("indicators", {}).get("quote") or [{}])[0].get("close") or []
+            for t, c in zip(r.get("timestamp") or [], closes):
+                if c is None:
+                    continue
+                d = datetime.fromtimestamp(t, tz=timezone.utc).date().isoformat()
+                prev = by_month.get(d[:7])
+                if prev is None or d >= prev[0]:
+                    by_month[d[:7]] = (d, round(float(c), 4))
+        year += 5
+    months = sorted(by_month)
+    return {"dates": [f"{m}-01" for m in months], "close": [by_month[m][1] for m in months]}
+
+
 def commodity_history(key: str) -> dict:
     """Monthly price history for a commodity, in its native unit."""
     c = COMMODITIES[key]
     if "yahoo" in c:
-        s = yahoo_series(c["yahoo"], "max", "1mo", max_age_hours=12)
+        s = monthly_from_daily(c["yahoo"])
         spot = yahoo_series(c["yahoo"], "5d", "1d", max_age_hours=1)
         s["price"] = spot["price"] or (s["close"][-1] if s["close"] else None)
         s["source"] = f"Yahoo Finance {c['yahoo']} (front-month futures)"

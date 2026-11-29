@@ -77,6 +77,14 @@ GLOSSARY = {
     "normalised_fcf_yield": ("FCF yield at long-run prices", "Free cash flow at long-run prices ÷ market cap. Scored: 12% → 100, 5% → 55, 0% → 10.", ""),
     "vs_own_history": ("Versus own history", "Where today's EV/EBITDA sits among the company's own past year-end readings. Cheapest ever = 100.", ""),
     "backtest": ("Strategy backtest", "Rebuilds the screener at every month-end using only data available then, and measures what each rule's picks returned afterwards.", ""),
+    "drivers": ("Price drivers", "The economic forces that move a commodity: the US dollar, interest rates, Chinese and US demand, oil, market fear.",
+                "Knowing why a price moved tells you whether the move is likely to last."),
+    "attribution": ("Attribution", "Splits a past price move into pieces explained by each driver, using how the price has historically reacted to that driver. "
+                    "R² is the share of monthly moves the drivers explain (0–1).",
+                    "Copper's R² is low: supply news (mine strikes, outages) moves it a lot and isn't in free macro data."),
+    "driver_model": ("Driver model", "Forecasts the next 3, 6 and 12 months from information known today (recent driver moves, real rates, momentum, distance from the 10-year average) with a ridge regression. Backtested like the other models.",
+                     "It is only used in valuations if it beat 'no change' in its own backtest."),
+    "scenario": ("Scenario", "A what-if: you choose how the drivers move over 12 months and the historical relationships give the implied price. Not a forecast.", ""),
     # forecasting
     "random_walk": ("Random walk", "Forecast = today's price. Sounds naive but is famously hard to beat for commodity prices.",
                     "Any model worth using must beat this in the backtest."),
