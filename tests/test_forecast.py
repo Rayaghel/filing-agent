@@ -4,7 +4,7 @@ import math
 import numpy as np
 
 from src.forecast import _ar1_params, _mean_reversion_forecast, backtest
-from src.fundamentals import score_universe
+from src.fundamentals import legacy_score_universe, score_universe
 
 
 def test_mean_reversion_moves_toward_anchor():
@@ -38,7 +38,7 @@ def _a(t, nde, margin, dd):
 
 
 def test_score_prefers_low_leverage_high_margin_and_flags_opportunity():
-    rows = {r["ticker"]: r for r in score_universe([
+    rows = {r["ticker"]: r for r in legacy_score_universe([
         _a("GOOD", -0.5, 0.6, -0.4), _a("MID", 1.0, 0.4, -0.1), _a("BAD", 4.0, 0.1, -0.5)])}
     assert rows["GOOD"]["score"] > rows["MID"]["score"] > rows["BAD"]["score"]
     assert rows["GOOD"]["opportunity"] is True
@@ -65,3 +65,16 @@ def test_time_travel_uses_no_future_data(monkeypatch):
     for m in ("arima", "mean_reversion", "random_walk"):
         assert a["models"][m]["mean"] == b["models"][m]["mean"]
     assert a["actual"] != b["actual"]
+
+
+def test_new_rule_needs_quality_and_value():
+    def a(t, nde, margin, value):
+        x = _a(t, nde, margin, -0.1)
+        x["valuation"] = {"value_score": value, "value_components": {},
+                          "normalised_net_debt_to_ebitda": nde}
+        return x
+    rows = {r["ticker"]: r for r in score_universe([
+        a("STRONG_CHEAP", -0.5, 0.6, 80), a("STRONG_DEAR", -0.4, 0.55, 30), a("WEAK_CHEAP", 4.0, 0.1, 90)])}
+    assert rows["STRONG_CHEAP"]["opportunity"] is True
+    assert rows["STRONG_DEAR"]["opportunity"] is False      # quality alone isn't enough
+    assert rows["WEAK_CHEAP"]["opportunity"] is False       # cheap junk isn't enough

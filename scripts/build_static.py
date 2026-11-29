@@ -56,8 +56,11 @@ def main():
         shutil.copy(p, data / "commodities" / p.name)
         d = json.loads(p.read_text())
         summary.append({"key": key, "label": c["label"], "unit": c["unit"], "spot": d["spot"],
-                        "scenarios": d["scenarios"], "has_curve": bool(d["models"]["futures"]["points"])})
+                        "scenarios": d["scenarios"], "has_curve": bool(d["models"]["futures"]["points"]),
+                        "deck": d.get("deck")})
     (data / "commodities.json").write_text(json.dumps(summary))
+    if (PROCESSED_DIR / "backtest.json").exists():
+        shutil.copy(PROCESSED_DIR / "backtest.json", data / "backtest.json")
     (data / "glossary.json").write_text(json.dumps(glossary.as_dict()))
 
     keys = [s["key"] for s in summary]
@@ -70,6 +73,7 @@ def main():
     js = link_safe_routes((ROOT / "web" / "app.js").read_text())
     nav = """<a href="#screener" data-nav="screener">Screener</a>
       <a href="#commodity-copper" data-nav="commodity">Commodities</a>
+      <a href="#backtest" data-nav="backtest">Backtest</a>
       <a href="#learn" data-nav="learn">Learn</a>"""
     html = f"""<title>Filing Agent</title>
 <meta name="claude:viewport-fit-sides" content="cover">

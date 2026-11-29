@@ -34,8 +34,17 @@ Read the filing text below and return JSON with exactly these keys:
   "commodity_outlook": [{{"commodity": "...", "statement": "what management says about price/market", "quote": "short exact quote"}}],
   "risks": ["material risks highlighted in this filing"],
   "tone": "positive | neutral | cautious | negative",
-  "unit_costs": ["any per-unit cost metrics stated, e.g. 'AISC $1,350/oz', 'C1 cost $1.60/lb'"]
+  "unit_costs": ["any per-unit cost metrics stated, e.g. 'AISC $1,350/oz', 'C1 cost $1.60/lb'"],
+  "production_guidance": {{
+    "commodity": "main product the guidance refers to, e.g. copper",
+    "unit": "unit as written, e.g. 'million lbs' or 'koz'",
+    "last_full_year_actual": "number: production/sales for the most recent COMPLETED full year, same unit, or null",
+    "guided_full_year": "number: management's guidance for the NEXT or CURRENT full year, same unit (use the midpoint of a range), or null",
+    "guided_period": "e.g. '2027'",
+    "quote": "short exact quote containing the guidance"
+  }}
 }}
+Only fill production_guidance numbers if both appear in the text in the same unit; otherwise use null.
 
 FILING TEXT:
 {text}

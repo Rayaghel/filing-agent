@@ -109,3 +109,20 @@ def futures_curve(key: str, months_ahead: int = 24) -> list[dict]:
         if p:
             out.append({"month": f"{y}-{m:02d}", "price": p, "symbol": sym})
     return out
+
+
+def monthly_total_return_series(symbol: str, rng: str = "10y") -> dict:
+    """Monthly close plus dividend-adjusted close (for total-return backtests)."""
+    data = http.get(YAHOO.format(sym=symbol, rng=rng, iv="1mo") + "&events=div", max_age_hours=12)
+    r = data["chart"]["result"][0]
+    ts = r.get("timestamp") or []
+    close = r["indicators"]["quote"][0]["close"]
+    adj = (r["indicators"].get("adjclose") or [{}])[0].get("adjclose") or close
+    out = {"dates": [], "close": [], "adj": []}
+    for t, c, a in zip(ts, close, adj):
+        if c is None or a is None:
+            continue
+        out["dates"].append(datetime.fromtimestamp(t, tz=timezone.utc).date().isoformat()[:7])
+        out["close"].append(float(c))
+        out["adj"].append(float(a))
+    return out

@@ -27,6 +27,7 @@ async function staticApi(path) {
   if (p === "/api/screener") return get("screener.json");
   if (p === "/api/glossary") return get("glossary.json");
   if (p === "/api/commodities") return get("commodities.json");
+  if (p === "/api/backtest") return get("backtest.json");
   if (parts[1] === "company") return get(`companies/${parts[2].toUpperCase()}.json`);
   if (parts[1] === "commodity" && parts[3] === "time-travel") {
     const m = new URLSearchParams(q).get("months_back");
@@ -142,13 +143,15 @@ async function route() {
   // Accepts "#/company/FCX" and the link-safe "#company-FCX" form.
   const h = (location.hash || "#/").slice(1);
   const m = h.match(/^(company|commodity)-(.+)$/);
-  const [, page, arg] = m ? ["", m[1], m[2]] : h === "screener" ? ["", ""] : h.split("/");
+  const [, page, arg] = m ? ["", m[1], m[2]] : h === "screener" ? ["", ""]
+    : h.includes("/") ? h.split("/") : ["", h];
   document.querySelectorAll("[data-nav]").forEach((a) =>
     a.classList.toggle("active", a.dataset.nav === (page || "screener")));
   try {
     if (page === "company") await renderCompany(arg);
     else if (page === "commodity") await renderCommodity(arg || "copper");
     else if (page === "learn") renderLearn();
+    else if (page === "backtest") await renderBacktest();
     else await renderScreener();
   } catch (e) {
     app.innerHTML = `<div class="card empty">Couldn't load this page: ${esc(e.message)}</div>`;
@@ -166,26 +169,35 @@ $("#search").addEventListener("change", (e) => {
 /* ======================================================================
    SCREENER
    ====================================================================== */
+const normEv = (r) => r.norm_ebitda_negative ? `<span class="neg" title="Loss-making at long-run prices">n/m</span>` : mult(r.norm_ev_to_ebitda);
 const SCREENER_COLS = [
-  { key: "score", label: "Score", term: "score", fmt: (r) => scorePill(r.score) },
+  { key: "quality", label: "Quality", term: "quality", fmt: (r) => scorePill(r.quality) },
+  { key: "value", label: "Value", term: "value", fmt: (r) => scorePill(r.value) },
+  { key: "ev_to_ebitda", label: "EV/EBITDA now", term: "ev_to_ebitda", fmt: (r) => mult(r.ev_to_ebitda) },
+  { key: "norm_ev_to_ebitda", label: "Normalised", term: "normalised", fmt: normEv },
+  { key: "fwd_ev_to_ebitda", label: "Forward", term: "forward", fmt: (r) => mult(r.fwd_ev_to_ebitda) },
+  { key: "cycle_premium", label: "Cycle", term: "cycle_premium", fmt: (r) => cyclePill(r.cycle_premium) },
   { key: "drawdown_52w", label: "From 52w high", term: "drawdown_52w", fmt: (r) => pct(r.drawdown_52w) },
   { key: "market_cap_usd", label: "Mkt cap", term: "market_cap", fmt: (r) => money(r.market_cap_usd) },
-  { key: "ev_to_ebitda", label: "EV/EBITDA", term: "ev_to_ebitda", fmt: (r) => mult(r.ev_to_ebitda) },
-  { key: "pe", label: "P/E", term: "pe", fmt: (r) => mult(r.pe) },
-  { key: "fcf_yield", label: "FCF yield", term: "fcf_yield", fmt: (r) => pct(r.fcf_yield, 1) },
   { key: "ebitda_margin", label: "EBITDA mgn", term: "ebitda_margin", fmt: (r) => pct(r.ebitda_margin) },
   { key: "net_debt_to_ebitda", label: "ND/EBITDA", term: "net_debt_to_ebitda", fmt: (r) => mult(r.net_debt_to_ebitda) },
-  { key: "roe", label: "ROE", term: "roe", fmt: (r) => pct(r.roe) },
-  { key: "revenue_cagr_3y", label: "Rev 3y", term: "revenue_cagr_3y", fmt: (r) => pct(r.revenue_cagr_3y) },
 ];
-let screenerSort = { key: "score", dir: -1 };
+function cyclePill(v) {
+  if (v === null || v === undefined) return "—";
+  const cls = v > 0.4 ? "bad" : v < 0 ? "good" : "";
+  return `<span class="badge ${cls}">${v > 0 ? "+" : ""}${Math.round(v * 100)}%</span>`;
+}
+let screenerSort = { key: "value", dir: -1 };
 let screenerFilter = { commodity: "all", onlyOpp: false };
 
 async function renderScreener() {
   const [scr, comms] = await Promise.all([api("/api/screener"), api("/api/commodities")]);
   state.screener = scr;
   const commodities = [...new Set(scr.rows.flatMap((r) => r.commodities))];
-  const opps = scr.rows.filter((r) => r.opportunity);
+  const opps = scr.rows.filter((r) => r.opportunity).sort((a, b) => b.score - a.score);
+  const cheap = scr.rows.filter((r) => r.value !== null && r.value >= scr.rules.value_min).sort((a, b) => b.value - a.value);
+  const prem = scr.rows.map((r) => r.cycle_premium).filter((v) => v !== null && v !== undefined).sort((a, b) => a - b);
+  const medPrem = prem.length ? prem[Math.floor(prem.length / 2)] : null;
   const newFilings = scr.rows.filter((r) => r.new_filing);
 
   app.innerHTML = `
@@ -205,25 +217,33 @@ async function renderScreener() {
       }).join("")}
     </section>
 
+    <section class="callout ${opps.length ? "accent" : ""}">
+      <b>Market check:</b> ${opps.length} of ${scr.rows.length} companies pass the opportunity rule;
+      ${cheap.length} look cheap on value alone. The typical company's commodities are
+      <b>${medPrem === null ? "—" : (medPrem > 0 ? "+" : "") + Math.round(medPrem * 100) + "%"}</b> vs long-run prices${medPrem > scr.rules.cycle_warning ? " — a late-cycle reading, so earnings are likely inflated" : ""}.
+      In past crashes this count jumped (see the <a href="#/backtest">backtest</a>).
+    </section>
+
     <section class="grid grid-2">
       <div class="card">
         <div class="card-head"><div><h2>Opportunity watch</h2>
-          <p class="muted small">Score ≥ 60 <i>and</i> share price ≥ 25% below its 52-week high.</p></div>
+          <p class="muted small">${term("quality", "Quality")} ≥ ${scr.rules.quality_min} <i>and</i> ${term("value", "Value")} ≥ ${scr.rules.value_min}: a strong business priced cheaply on long-run and forward earnings.</p></div>
           <span class="badge watch">● ${opps.length} flagged</span></div>
         ${opps.length ? `<div class="stack">${opps.slice(0, 8).map((r) => `
           <a class="row" href="#/company/${r.ticker}" style="justify-content:space-between;color:inherit;text-decoration:none">
-            <span class="row" style="gap:8px">${scorePill(r.score)} <b>${r.ticker}</b> <span class="muted small">${esc(r.name)}</span></span>
-            <span class="small num">${pct(r.drawdown_52w)} · EV/EBITDA ${mult(r.ev_to_ebitda)}</span></a>`).join("")}</div>`
-          : `<div class="muted small">Nothing meets both conditions right now.</div>`}
+            <span class="row" style="gap:8px">${scorePill(r.quality)} ${scorePill(r.value)} <b>${r.ticker}</b> <span class="muted small">${esc(r.name)}</span></span>
+            <span class="small num">Normalised ${normEv(r)} · Fwd ${mult(r.fwd_ev_to_ebitda)}</span></a>`).join("")}</div>`
+          : `<div class="muted small">Nothing passes both right now. That is what this tool should say when commodity prices are high.</div>`}
+        ${cheap.filter((r) => !r.opportunity).length ? `<hr><div class="small muted" style="margin-bottom:6px">Cheap but lower quality (Value ≥ ${scr.rules.value_min}):</div>
+          <div class="row">${cheap.filter((r) => !r.opportunity).slice(0, 8).map((r) => `<a class="chip" href="#/company/${r.ticker}">${r.ticker} · V${r.value} Q${r.quality ?? "—"}</a>`).join("")}</div>` : ""}
       </div>
       <div class="card">
-        <div class="card-head"><div><h2>How the score works</h2>
-          <p class="muted small">Each metric is ranked against the other companies here (percentile), then weighted.</p></div></div>
-        <div class="stack small">${Object.entries(scr.weights).map(([k, w]) => `
-          <div class="row" style="justify-content:space-between"><span>${term(k)}</span>
-          <span class="row" style="gap:8px"><span style="display:inline-block;height:6px;border-radius:3px;background:var(--series-1);width:${w * 300}px"></span>
-          <span class="num muted" style="width:32px;text-align:right">${Math.round(w * 100)}%</span></span></div>`).join("")}
-        </div>
+        <div class="card-head"><div><h2>How the scores work</h2>
+          <p class="muted small">Two separate scores, 0–100. <a href="#/backtest">How did this rule do in the past?</a></p></div></div>
+        <div class="small"><b>${term("quality", "Quality")}</b> <span class="muted">· ranked against the other companies</span></div>
+        <div class="stack small" style="margin:6px 0 12px">${Object.entries(scr.weights).map(([k, w]) => weightRow(k, w, "--series-1")).join("")}</div>
+        <div class="small"><b>${term("value", "Value")}</b> <span class="muted">· absolute: cheap means cheap, even if every peer is expensive</span></div>
+        <div class="stack small" style="margin-top:6px">${Object.entries(scr.value_weights).map(([k, w]) => weightRow(k, w, "--series-2")).join("")}</div>
         ${newFilings.length ? `<hr><div class="small"><b>New filings since last refresh:</b> ${newFilings.map((r) => `<a href="#/company/${r.ticker}">${r.ticker}</a>`).join(", ")}</div>` : ""}
       </div>
     </section>
@@ -284,6 +304,12 @@ function drawScreenerTable() {
   });
 }
 
+function weightRow(k, w, color) {
+  return `<div class="row" style="justify-content:space-between"><span>${term(k)}</span>
+    <span class="row" style="gap:8px"><span style="display:inline-block;height:6px;border-radius:3px;background:var(${color});width:${w * 300}px"></span>
+    <span class="num muted" style="width:32px;text-align:right">${Math.round(w * 100)}%</span></span></div>`;
+}
+
 function fillDatalist(rows) {
   $("#tickers").innerHTML = rows.map((r) => `<option value="${r.ticker}">${esc(r.name)}</option>`).join("");
 }
@@ -314,7 +340,8 @@ async function renderCompany(ticker) {
           ${Object.entries(d.mix).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<a class="chip" href="#/commodity/${k}">${k.replace("_", " ")} ~${Math.round(v * 100)}%</a>`).join(" ")}
         </div>
       </div>
-      <div class="row">${srow ? `<span class="small muted">${term("score", "Score")}</span> ${scorePill(srow.score)}` : ""}
+      <div class="row">${srow ? `<span class="small muted">${term("quality", "Quality")}</span> ${scorePill(srow.quality)}
+        <span class="small muted">${term("value", "Value")}</span> ${scorePill(srow.value)}` : ""}
         ${srow && srow.opportunity ? `<span class="badge watch">● Opportunity watch</span>` : ""}</div>
     </section>
 
@@ -330,6 +357,8 @@ async function renderCompany(ticker) {
     </section>
 
     ${d.flags.length ? `<section class="row">${d.flags.map(flagBadge).join("")}</section>` : ""}
+
+    ${valuationCard(d, ccy)}
 
     <section class="card" id="chatCard">
       <div class="card-head"><div><h2>Ask about ${esc(d.ticker)}</h2>
@@ -426,6 +455,7 @@ async function renderCompany(ticker) {
     $("#finTable").querySelectorAll("tr[data-k]").forEach((tr) => tr.onclick = () => { selected = tr.dataset.k; drawFin(); });
 
     disposeCharts();
+    drawHistEv(d);
     const vals = periods.map((p) => (byP[p] && byP[p][selected] !== undefined ? byP[p][selected] : null));
     const g = state.glossary[selected];
     $("#chartTitle").textContent = g ? g.term : selected;
@@ -483,6 +513,67 @@ async function renderCompany(ticker) {
     }
     btn.disabled = false;
   };
+}
+
+function valuationCard(d, ccy) {
+  const v = d.valuation;
+  if (!v) return "";
+  const m = v.multiples || {}, views = v.views || {};
+  const row = (name, key, k) => {
+    const x = m[k] || {}, ev = x.ev_to_ebitda, e = (views[k] || {}).ebitda;
+    return `<tr><td>${term(key, name)}</td><td>${money(e, ccy)}</td>
+      <td>${e !== undefined && e !== null && e <= 0 ? `<span class="neg">n/m (loss)</span>` : mult(ev)}</td><td>${pct(x.fcf_yield, 1)}</td></tr>`;
+  };
+  const decks = Object.values(v.decks || {});
+  const dp = (x) => (x > 100 ? 0 : 2);
+  const vc = v.value_components || {};
+  return `<section class="card">
+    <div class="card-head"><div><h2>Valuation through the cycle</h2>
+      <p class="muted small">The same business valued on today's earnings, on ${term("long_run_price", "long-run")} commodity prices, and on next-12-month expectations.</p></div>
+      ${scorePill(state.screener?.rows.find((r) => r.ticker === d.ticker)?.value)}</div>
+    <div class="grid grid-2">
+      <div>
+        <div class="table-wrap"><table class="data"><thead><tr><th>View</th><th>EBITDA</th><th>EV/EBITDA</th><th>FCF yield</th></tr></thead><tbody>
+          ${row("Current (as filed)", "ev_to_ebitda", "current")}
+          ${row("Normalised (long-run prices)", "normalised", "normalised")}
+          ${row("Forward 12 months", "forward", "forward")}
+        </tbody></table></div>
+        <div class="table-wrap" style="margin-top:12px"><table class="data"><thead><tr><th>Commodity</th><th>In earnings</th><th>Spot</th><th>Long-run</th><th>Next 12m</th><th>${term("cycle_premium", "Cycle")}</th></tr></thead><tbody>
+          ${decks.map((k) => `<tr><td><a href="#/commodity/${k.commodity}">${k.commodity.replace("_", " ")}</a></td>
+            <td>${num(v.embedded_prices[k.commodity], dp(k.spot))}</td><td>${num(k.spot, dp(k.spot))}</td><td>${num(k.long_run, dp(k.spot))}</td>
+            <td>${num(k.forward_12m, dp(k.spot))}</td><td>${cyclePill(k.cycle_premium)}</td></tr>`).join("")}
+        </tbody></table></div>
+        ${v.production_change ? `<p class="small" style="margin:10px 0 0"><b>Production guidance:</b> ${pct(v.production_change, 0)} volume change used in the forward view.
+          ${v.production_evidence ? `<span class="quote xs" style="display:block;margin-top:4px">“${esc(v.production_evidence)}”</span>` : ""}</p>`
+          : `<p class="xs muted" style="margin:10px 0 0">No usable production guidance found in the latest filing, so forward volumes are held flat.</p>`}
+      </div>
+      <div>
+        <div class="small" style="margin-bottom:4px"><b>EV/EBITDA vs own history</b> <span class="muted">(year-ends; dashed = today)</span></div>
+        <div class="chart" id="histEvChart" style="height:220px"></div>
+        <div class="table-wrap"><table class="data"><thead><tr><th>Value component</th><th>Score</th></tr></thead><tbody>
+          ${Object.entries(vc).map(([k, x]) => `<tr><td>${term(k)}</td><td>${x === null || x === undefined ? "—" : Math.round(x)}</td></tr>`).join("")}
+        </tbody></table></div>
+      </div>
+    </div>
+    <p class="xs muted" style="margin:10px 0 0">${esc(v.assumptions)}</p>
+  </section>`;
+}
+
+function drawHistEv(d) {
+  const v = d.valuation, el = $("#histEvChart");
+  if (!v || !el) return;
+  const h = v.own_history || [], cur = (v.multiples?.current || {}).ev_to_ebitda;
+  if (!h.length) { el.outerHTML = `<div class="muted small">Not enough history.</div>`; return; }
+  baseChart(el, {
+    legend: false,
+    tooltip: { valueFormatter: (x) => mult(x) },
+    xAxis: { type: "category", data: h.map((x) => "FY" + x.year.slice(2)) },
+    yAxis: { type: "value", axisLabel: { formatter: "{value}×" } },
+    series: [{ type: "bar", name: "EV/EBITDA", data: h.map((x) => +x.ev_to_ebitda.toFixed(1)), color: series(1), barMaxWidth: 24,
+      itemStyle: { borderRadius: [4, 4, 0, 0] },
+      markLine: cur ? { symbol: "none", silent: true, lineStyle: { type: "dashed", color: css("--text-primary") },
+        label: { formatter: "today " + cur.toFixed(1) + "×", color: css("--text-secondary"), position: "insideEndTop" }, data: [{ yAxis: +cur.toFixed(1) }] } : undefined }],
+  });
 }
 
 function stat(label, value, sub) {
@@ -604,7 +695,7 @@ async function renderCommodity(key) {
     </section>
 
     <section class="grid grid-4">
-      ${stat("Spot", num(d.spot, dp), "latest")}
+      ${stat("Spot", num(d.spot, dp), d.deck && d.deck.long_run ? `${term("long_run_price", "Long-run")} ${num(d.deck.long_run, dp)} · ${term("cycle_premium", "cycle")} ${cyclePill(d.deck.cycle_premium)}` : "latest")}
       ${stat("Bear (12m)", num(d.scenarios.bear, dp), pct(d.scenarios.bear / d.spot - 1, 0) + " vs spot")}
       ${stat("Base (12m)", num(d.scenarios.base, dp), pct(d.scenarios.base / d.spot - 1, 1) + " vs spot")}
       ${stat("Bull (12m)", num(d.scenarios.bull, dp), pct(d.scenarios.bull / d.spot - 1, 0) + " vs spot")}
@@ -753,6 +844,52 @@ async function drawTimeTravel(key, monthsBack, dp) {
     <p class="small" style="margin:12px 0 4px">Actual price stayed inside the ARIMA 80% band in <b>${pct(t.arima_band_hit_rate)}</b> of months.</p>
     <ul class="list xs muted">${t.caveats.map((c) => `<li>${esc(c)}</li>`).join("")}
       <li>The latest month is month-to-date. One date can be lucky — slide around, and check the backtest table for the average.</li></ul>`;
+}
+
+/* ======================================================================
+   BACKTEST
+   ====================================================================== */
+async function renderBacktest() {
+  const b = await api("/api/backtest");
+  const S = b.summary;
+  const groups = ["new", "value_only", "quality_only", "legacy", "top5_new", "universe"];
+  const tbl = (h) => `<div class="table-wrap"><table class="data"><thead><tr><th>Rule</th><th>Months with picks</th><th>Avg picks</th>
+      <th>Avg return</th><th>Median</th><th>vs all companies</th><th>Beat all</th></tr></thead><tbody>
+    ${groups.map((g) => { const x = S[g].horizons[h]; return `<tr${g === "new" ? ' class="selected"' : ""}><td style="white-space:normal;min-width:220px">${esc(S[g].label)}</td>
+      <td>${x.months_with_picks}</td><td>${num(x.avg_picks, 1)}</td><td>${pct(x.avg_return, 1)}</td><td>${pct(x.median_return, 1)}</td>
+      <td class="${x.avg_excess_vs_universe < 0 ? "neg" : ""}">${g === "universe" ? "—" : (x.avg_excess_vs_universe > 0 ? "+" : "") + pct(x.avg_excess_vs_universe, 1)}</td>
+      <td>${g === "universe" ? "—" : pct(x.beat_universe_rate)}</td></tr>`; }).join("")}
+    </tbody></table></div>`;
+  const last = b.months.at(-1) || { new_picks: [] };
+  app.innerHTML = `
+    <section><h1>${term("backtest", "Strategy backtest")}</h1>
+      <p class="muted">Every month from ${b.start} to ${b.end}, the screener was rebuilt using only the filings, prices and commodity data available at that date. Then we measured what each rule's picks returned over the next 6 and 12 months (equal dollars in each pick, dividends included).</p></section>
+    <section class="callout accent"><b>What it says:</b> no rule shows a large, reliable edge in picking stocks.
+      Value alone did best on average; quality alone did not help. The strongest signal is <b>when</b> picks appear:
+      after the 2020 crash almost every miner doubled within a year. In ${b.end} the opportunity rule flagged
+      ${last.new_picks.length ? esc(last.new_picks.join(", ")) : "nothing"}.</section>
+    <section class="card"><div class="card-head"><h2>12 months after each month-end</h2></div>${tbl("12")}</section>
+    <section class="card"><div class="card-head"><h2>6 months after each month-end</h2></div>${tbl("6")}</section>
+    <section class="grid grid-2">
+      <div class="card"><div class="card-head"><div><h2>Companies flagged each month</h2><p class="muted small">Opportunity rule (Quality ≥ 60 and Value ≥ 60).</p></div></div><div class="chart" id="btPicks"></div></div>
+      <div class="card"><div class="card-head"><div><h2>What all companies returned next</h2><p class="muted small">Equal-weight return over the following 12 months.</p></div></div><div class="chart" id="btUni"></div></div>
+    </section>
+    <section class="card"><div class="card-head"><h2>Read this before trusting it</h2></div>
+      <ul class="list small">${b.caveats.map((c) => `<li>${esc(c)}</li>`).join("")}
+      <li>The rule thresholds were set before running this test and were not tuned to its results.</li></ul></section>`;
+  const months = b.months.map((m) => m.month);
+  baseChart($("#btPicks"), {
+    legend: false, xAxis: { type: "category", data: months }, yAxis: { type: "value", minInterval: 1 },
+    tooltip: { formatter: (p) => `${p[0].axisValue}: ${p[0].value} flagged<br>${esc((b.months[p[0].dataIndex].new_picks || []).join(", "))}` },
+    series: [{ type: "bar", name: "Flagged", data: b.months.map((m) => m.new_picks.length), color: series(2), barMaxWidth: 10, itemStyle: { borderRadius: [3, 3, 0, 0] } }],
+  });
+  const uni = Object.fromEntries(S.universe.horizons["12"].series.map((x) => [x.month, +(x.ret * 100).toFixed(1)]));
+  baseChart($("#btUni"), {
+    legend: false, xAxis: { type: "category", data: months }, yAxis: { type: "value", axisLabel: { formatter: "{value}%" } },
+    tooltip: { valueFormatter: (v) => (v === null || v === undefined ? "—" : v + "%") },
+    series: [{ type: "bar", name: "Next 12 months", data: months.map((m) => uni[m] ?? null), barMaxWidth: 10,
+      itemStyle: { color: (p) => (p.value < 0 ? css("--critical") : series(1)) } }],
+  });
 }
 
 /* ======================================================================

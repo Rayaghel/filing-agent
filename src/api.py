@@ -43,7 +43,8 @@ def commodities():
         if p.exists():
             d = json.loads(p.read_text())
             out.append({"key": key, "label": c["label"], "unit": c["unit"], "spot": d["spot"],
-                        "scenarios": d["scenarios"], "has_curve": bool(d["models"]["futures"]["points"])})
+                        "scenarios": d["scenarios"], "has_curve": bool(d["models"]["futures"]["points"]),
+                        "deck": d.get("deck")})
     return out
 
 
@@ -58,6 +59,11 @@ def commodity_time_travel(key: str, months_back: int = 6):
         raise HTTPException(404, "Unknown commodity")
     from src.forecast import time_travel
     return time_travel(key, months_back)
+
+
+@app.get("/api/backtest")
+def backtest():
+    return _read(PROCESSED_DIR / "backtest.json")
 
 
 @app.get("/api/glossary")

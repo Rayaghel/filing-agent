@@ -48,25 +48,35 @@ def _load_existing(ticker):
     return json.loads(p.read_text()) if p.exists() else None
 
 
-def refresh_company(ticker: str, forecasts: dict, use_llm: bool) -> dict | None:
+def refresh_company(ticker: str, forecasts: dict, use_llm: bool, market_ctx: dict) -> dict | None:
     prev = _load_existing(ticker)
     try:
-        a = analyze(ticker, forecasts)
+        from src.edgar import ticker_map
+        cik = ticker_map()[ticker]["cik"]
         try:
-            a["filings"] = llm.recent_filings(a["cik"])
-            latest = llm.latest_periodic_filing(a["cik"])
+            filings = llm.recent_filings(cik)
+            latest = llm.latest_periodic_filing(cik)
         except Exception:
-            a["filings"], latest = [], None
+            filings, latest = [], None
+        # Filing summary first: its production guidance feeds the forward estimate.
+        summary = None
+        if use_llm and llm.is_configured():
+            try:
+                from src.universe import get_company
+                summary = llm.summarize_latest_filing(ticker, cik, (get_company(ticker) or {}).get("name", ticker))
+            except Exception as e:
+                summary = {"error": str(e)}
+        elif prev and prev.get("llm") and latest and prev["llm"].get("filing", {}).get("accession") == latest["accession"]:
+            summary = prev["llm"]
+        ops = ((summary or {}).get("summary") or {}).get("production_guidance")
+
+        a = analyze(ticker, forecasts, commodity_hist=market_ctx["hist"], cpi=market_ctx["cpi"], ops=ops)
+        a["filings"] = filings
         a["latest_filing"] = latest
         prev_acc = (prev or {}).get("latest_filing", {}) or {}
         a["new_filing"] = bool(latest and prev_acc.get("accession") and latest["accession"] != prev_acc.get("accession"))
-        if use_llm and llm.is_configured():
-            try:
-                a["llm"] = llm.summarize_latest_filing(ticker, a["cik"], a["name"])
-            except Exception as e:
-                a["llm"] = {"error": str(e)}
-        elif prev and prev.get("llm") and latest and prev["llm"].get("filing", {}).get("accession") == latest["accession"]:
-            a["llm"] = prev["llm"]
+        if summary:
+            a["llm"] = summary
         a["updated"] = datetime.now(timezone.utc).isoformat()
         _write(COMPANY_DIR / f"{ticker}.json", a)
         print(f"  company {ticker:5} ok")
@@ -75,6 +85,34 @@ def refresh_company(ticker: str, forecasts: dict, use_llm: bool) -> dict | None:
         print(f"  company {ticker:5} FAILED: {e}")
         traceback.print_exc(limit=1)
         return prev
+
+
+def market_context() -> dict:
+    """Full commodity price histories + CPI (for inflation-adjusted long-run prices)."""
+    from src.market import commodity_history, fred_series
+    hist = {}
+    for key in COMMODITIES:
+        try:
+            h = commodity_history(key)
+            hist[key] = {"dates": h["dates"], "close": h["close"]}
+        except Exception as e:
+            print(f"  history {key} FAILED: {e}")
+    return {"hist": hist, "cpi": fred_series("CPIAUCSL")}
+
+
+def _val_cols(v: dict | None) -> dict:
+    if not v:
+        return {}
+    m = v.get("multiples") or {}
+    return {
+        "norm_ev_to_ebitda": (m.get("normalised") or {}).get("ev_to_ebitda"),
+        "norm_ebitda_negative": ((m.get("normalised") or {}).get("ebitda") or 0) <= 0 if m.get("normalised") else None,
+        "fwd_ev_to_ebitda": (m.get("forward") or {}).get("ev_to_ebitda"),
+        "norm_fcf_yield": (m.get("normalised") or {}).get("fcf_yield"),
+        "cycle_premium": v.get("cycle_premium"),
+        "history_percentile": v.get("history_percentile"),
+        "production_change": v.get("production_change"),
+    }
 
 
 def build_screener(analyses: list[dict]) -> list[dict]:
@@ -93,7 +131,11 @@ def build_screener(analyses: list[dict]) -> list[dict]:
                                                 "ev_to_ebitda", "pe", "fcf_yield", "roe")},
             "revenue_cagr_3y": a["growth"].get("revenue_cagr_3y"),
             "score": s.get("score"), "score_components": s.get("components"),
+            "quality": s.get("quality"), "value": s.get("value"),
+            "value_components": s.get("value_components"),
+            "legacy_score": s.get("legacy_score"),
             "opportunity": s.get("opportunity", False),
+            **_val_cols(a.get("valuation")),
             "flags": a["flags"], "new_filing": a.get("new_filing", False),
             "latest_filing": a.get("latest_filing"),
             "has_llm": bool(a.get("llm") and not a["llm"].get("error")),
@@ -108,14 +150,25 @@ def run(tickers=None, use_llm=False):
     forecasts = refresh_commodities()
     print("Refreshing companies…")
     tickers = tickers or [c["ticker"] for c in company_list()]
+    ctx = market_context()
+    from datetime import date
+    from src.valuation import deck_for
+    for key, fc in forecasts.items():   # long-run price + cycle position on each commodity page
+        if key in ctx["hist"]:
+            fc["deck"] = deck_for(key, ctx["hist"][key], ctx["cpi"], date.today().isoformat()[:7], fc)
+            _write(COMMODITY_DIR / f"{key}.json", fc)
     with ThreadPoolExecutor(max_workers=4) as ex:
-        results = list(ex.map(lambda t: refresh_company(t, forecasts, use_llm), tickers))
+        results = list(ex.map(lambda t: refresh_company(t, forecasts, use_llm, ctx), tickers))
     # screener always covers every company we have on disk
     analyses = [json.loads(p.read_text()) for p in sorted(COMPANY_DIR.glob("*.json"))]
-    from src.fundamentals import SCORE_COMPONENTS
+    from src.valuation import (CYCLE_WARNING, OPPORTUNITY_QUALITY, OPPORTUNITY_VALUE,
+                               QUALITY_COMPONENTS, VALUE_COMPONENTS)
     _write(PROCESSED_DIR / "screener.json", {
         "updated": datetime.now(timezone.utc).isoformat(),
-        "weights": {k: w for k, (w, _) in SCORE_COMPONENTS.items()},
+        "weights": {k: w for k, (w, _) in QUALITY_COMPONENTS.items()},
+        "value_weights": {k: w for k, (w, _) in VALUE_COMPONENTS.items()},
+        "rules": {"quality_min": OPPORTUNITY_QUALITY, "value_min": OPPORTUNITY_VALUE,
+                  "cycle_warning": CYCLE_WARNING},
         "rows": build_screener(analyses),
     })
     print(f"Done: {sum(r is not None for r in results)}/{len(tickers)} companies in {time.time() - t0:.0f}s")

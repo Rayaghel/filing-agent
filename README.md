@@ -3,8 +3,13 @@
 A fundamentals tool for **mining stocks**. It pulls company filings and commodity prices, then:
 
 - shows each company's financial history (tables + charts, with hover explanations of every metric),
-- scores the companies on balance-sheet strength, margins, cash generation and valuation,
-- flags **fundamentally strong companies trading far below their highs** (the "crash opportunity" list),
+- gives each company two scores: **Quality** (leverage, margins, cash generation, returns, growth — ranked
+  against peers) and **Value** (absolute, *through the cycle*: EV/EBITDA and FCF yield at long-run commodity
+  prices, forward EV/EBITDA at the models' expected prices plus production guidance from filings, and the
+  company's own valuation history),
+- flags **opportunities = Quality ≥ 60 and Value ≥ 60**, and warns when earnings ride a commodity price peak,
+- backtests the rules month by month since 2019 with point-in-time data (`python -m src.backtest`),
+- lets you chat with each company's data (DeepSeek Flash, with tools to look up other companies and commodities),
 - forecasts commodity prices with **established statistical models** (ARIMA, mean reversion to the
   cost-curve/incentive price, futures curve), backtested against a random walk,
 - translates commodity scenarios into each company's EBITDA and next-quarter revenue,
@@ -37,7 +42,10 @@ The LLM only reads text. Each metric keeps an audit trail of the XBRL concept it
 | `src/xbrl.py` | Maps US-GAAP and IFRS concepts to standard metrics; derives Q4 and quarterly cash flow from YTD |
 | `src/market.py` | Share prices, FX, commodity history (Yahoo, FRED), futures curves |
 | `src/forecast.py` | Commodity models + rolling backtest + bear/base/bull scenarios |
-| `src/fundamentals.py` | Ratios, valuation, commodity sensitivity, next-period estimate, flags, screening score |
+| `src/fundamentals.py` | Ratios, commodity sensitivity, next-period estimate, flags, Quality/Value scoring |
+| `src/valuation.py` | Long-run price deck (CPI-adjusted), normalised & forward earnings, own-history multiples, value score |
+| `src/backtest.py` | Point-in-time monthly backtest of the screening rules |
+| `src/chat.py` | Per-company chat with tool calls for other companies / commodities |
 | `src/llm.py` | DeepSeek/OpenAI-compatible filing reader |
 | `src/glossary.py` | Definitions shown in hover tooltips and the Learn page |
 | `src/universe.py` | Company list and approximate commodity revenue mix |

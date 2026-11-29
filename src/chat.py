@@ -16,8 +16,8 @@ The user is learning fundamental analysis. The page is about ONE company, whose
 FACT SHEET (JSON) is below. Answer using only data from the fact sheet and the tools. Rules:
 - Use the numbers in the fact sheet; never invent or estimate figures that aren't there.
   If something isn't in the fact sheet, say so plainly and suggest where to look.
-- When asked about the score, walk through score_breakdown: which components
-  pulled it up or down, the company's value vs the universe median, and the weights.
+- When asked about scores, walk through score_breakdown: Quality (relative to peers) and
+  Value (absolute, through-the-cycle) separately, naming the components that pulled each up or down.
 - Explain terms briefly in plain English the first time you use them.
 - Money values are in the company's reporting currency unless the key ends in _usd.
   To compare companies in different currencies, convert with usd_per_unit_of_reporting_currency
@@ -45,35 +45,44 @@ def _load(path):
 
 
 def score_breakdown(ticker: str, screener: dict) -> dict:
+    """Quality (relative) and Value (absolute) scores with every component explained."""
+    from src.valuation import (OPPORTUNITY_QUALITY, OPPORTUNITY_VALUE, QUALITY_COMPONENTS,
+                               VALUE_COMPONENTS)
     rows = screener["rows"]
     me = next(r for r in rows if r["ticker"] == ticker)
-    comps = me.get("score_components") or {}
-    total_w = sum(SCORE_COMPONENTS[m][0] for m in comps)
-    scored = sorted([r for r in rows if r.get("score") is not None], key=lambda r: -r["score"])
-    rank = next((i + 1 for i, r in enumerate(scored) if r["ticker"] == ticker), None)
-    parts = []
-    for m, (w, higher) in SCORE_COMPONENTS.items():
-        vals = [r.get(m) for r in rows if r.get(m) is not None]
-        parts.append({
-            "metric": m,
-            "label": GLOSSARY[m][0],
-            "weight": w,
-            "higher_is_better": higher,
-            "company_value": me.get(m),
-            "universe_median": statistics.median(vals) if vals else None,
-            "percentile_0_to_1": comps.get(m),
-            "points_contributed": round(100 * w * comps[m] / total_w, 1) if m in comps else None,
-            "max_points_possible": round(100 * w / total_w, 1) if m in comps else None,
-            "note": None if m in comps else "missing data — excluded and remaining weights rescaled",
+    qc = me.get("score_components") or {}
+    q_w = sum(QUALITY_COMPONENTS[m][0] for m in qc) or 1
+    quality = []
+    for m, (w, higher) in QUALITY_COMPONENTS.items():
+        quality.append({
+            "metric": m, "label": GLOSSARY.get(m, (m,))[0], "weight": w, "higher_is_better": higher,
+            "percentile_0_worst_1_best": qc.get(m),
+            "points_contributed": round(100 * w * qc[m] / q_w, 1) if m in qc else None,
+            "max_points_possible": round(100 * w / q_w, 1) if m in qc else None,
         })
+    vc = me.get("value_components") or {}
+    v_w = sum(VALUE_COMPONENTS[k][0] for k, x in vc.items() if x is not None) or 1
+    value = [{"component": k, "meaning": VALUE_COMPONENTS[k][1], "weight": w,
+              "component_score_0_100": vc.get(k),
+              "points_contributed": round(w * vc[k] / v_w, 1) if vc.get(k) is not None else None}
+             for k, (w, _) in VALUE_COMPONENTS.items()]
+    ranked = sorted([r for r in rows if r.get("score") is not None], key=lambda r: -r["score"])
     return {
-        "score": me.get("score"),
-        "rank": rank, "out_of": len(scored),
-        "method": "Each metric gets a percentile from 0 (worst in this app's universe) to 1 (best), "
-                  "multiplied by its weight; the weighted sum is scaled to 0-100.",
+        "quality_score": me.get("quality"), "value_score": me.get("value"),
+        "combined_score": me.get("score"),
+        "rank_by_combined": next((i + 1 for i, r in enumerate(ranked) if r["ticker"] == ticker), None),
+        "out_of": len(ranked),
         "opportunity_flag": me.get("opportunity"),
-        "opportunity_rule": "score >= 60 AND share price >= 25% below 52-week high",
-        "components": parts,
+        "opportunity_rule": f"quality >= {OPPORTUNITY_QUALITY} AND value >= {OPPORTUNITY_VALUE}",
+        "quality_method": "Each metric is percentile-ranked against the other companies in this app "
+                          "(0 worst, 1 best), weighted, scaled to 0-100.",
+        "value_method": "Absolute bands, not relative to peers: EV/EBITDA 4x=100, 8x=65, 12x=40, 25x=0; "
+                        "FCF yield 12%=100, 5%=55, 0%=10. Normalised = at 10-year inflation-adjusted average "
+                        "commodity prices; forward = next 12 months at forecast prices.",
+        "quality_components": quality,
+        "value_components": value,
+        "backtest_note": "In a 2019-2026 monthly backtest, no rule showed a large reliable edge; value alone "
+                         "did best on average; quality alone did not beat the average miner.",
     }
 
 
@@ -85,6 +94,23 @@ def peers(ticker: str, screener: dict, mix: dict) -> list[dict]:
             out.append({k: r.get(k) for k in ("ticker", "name", "score", "ev_to_ebitda", "ebitda_margin",
                                               "net_debt_to_ebitda", "fcf_yield", "drawdown_52w")})
     return out
+
+
+def _valuation_brief(v: dict | None) -> dict | None:
+    if not v:
+        return None
+    return {
+        "commodity_price_decks": v.get("decks"),
+        "prices_embedded_in_current_earnings": v.get("embedded_prices"),
+        "ebitda_views": v.get("views"),
+        "multiples_by_view": v.get("multiples"),
+        "own_history_ev_ebitda": v.get("own_history"),
+        "history_percentile_0_cheapest": v.get("history_percentile"),
+        "cycle_premium_weighted": v.get("cycle_premium"),
+        "production_volume_change_used": v.get("production_change"),
+        "production_guidance_from_filing": v.get("ops"),
+        "assumptions": v.get("assumptions"),
+    }
 
 
 def fact_sheet(ticker: str) -> dict:
@@ -114,6 +140,7 @@ def fact_sheet(ticker: str) -> dict:
         "flags": [f["text"] for f in d["flags"]],
         "score_breakdown": score_breakdown(d["ticker"], screener) if screener else None,
         "peers_same_main_commodity": peers(d["ticker"], screener, d["mix"]) if screener else [],
+        "valuation_through_cycle": _valuation_brief(d.get("valuation")),
         "commodity_sensitivity_per_10pct": d["sensitivity"],
         "price_scenarios_12m": d["scenarios"],
         "next_quarter_revenue_estimate": d["next_period"],

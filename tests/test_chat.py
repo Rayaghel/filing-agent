@@ -1,20 +1,25 @@
 from src.chat import score_breakdown
 
 
-def test_score_breakdown_points_sum_to_score_and_rank():
+def test_score_breakdown_quality_points_and_rank():
     rows = [
-        {"ticker": "A", "score": 80, "score_components": {"net_debt_to_ebitda": 1.0, "ebitda_margin": 0.6},
-         "net_debt_to_ebitda": -0.5, "ebitda_margin": 0.5},
-        {"ticker": "B", "score": 20, "score_components": {"net_debt_to_ebitda": 0.0, "ebitda_margin": 0.4},
-         "net_debt_to_ebitda": 2.0, "ebitda_margin": 0.3},
+        {"ticker": "A", "score": 80, "quality": 90, "value": 70, "opportunity": True,
+         "score_components": {"normalised_net_debt_to_ebitda": 1.0, "ebitda_margin": 0.6},
+         "value_components": {"normalised_ev_ebitda": 80, "forward_ev_ebitda": 60, "normalised_fcf_yield": None,
+                              "vs_own_history": 50}},
+        {"ticker": "B", "score": 20, "quality": 17, "value": 23, "opportunity": False,
+         "score_components": {"normalised_net_debt_to_ebitda": 0.0, "ebitda_margin": 0.4},
+         "value_components": {"normalised_ev_ebitda": 10, "forward_ev_ebitda": 40, "normalised_fcf_yield": 20,
+                              "vs_own_history": None}},
     ]
     b = score_breakdown("B", {"rows": rows})
-    assert b["rank"] == 2 and b["out_of"] == 2
-    pts = [c["points_contributed"] for c in b["components"] if c["points_contributed"] is not None]
-    # weights 0.20 and 0.15 rescaled: 0*57.1 + 0.4*42.9 = 17.1
-    assert abs(sum(pts) - 17.1) < 0.2
-    missing = [c for c in b["components"] if c["points_contributed"] is None]
-    assert all("missing data" in c["note"] for c in missing)
+    assert b["rank_by_combined"] == 2 and b["out_of"] == 2
+    q = [c["points_contributed"] for c in b["quality_components"] if c["points_contributed"] is not None]
+    # weights 0.30 and 0.20 rescaled: 0*60 + 0.4*40 = 16
+    assert abs(sum(q) - 16) < 0.2
+    v = [c["points_contributed"] for c in b["value_components"] if c["points_contributed"] is not None]
+    # (0.35*10 + 0.25*40 + 0.25*20) / 0.85 = 21.8
+    assert abs(sum(v) - 21.8) < 0.3
 
 
 def test_tool_loop_fetches_other_company(monkeypatch):

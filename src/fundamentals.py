@@ -3,7 +3,7 @@ next-period estimates and a transparent screening score.
 
 All arithmetic lives here (never in the LLM).
 """
-from src import market
+from src import market, valuation
 from src.universe import COMMODITIES, get_company
 from src.xbrl import company_financials, to_table
 
@@ -67,18 +67,35 @@ def _cagr(series: list[float], years: int):
     return (b / a) ** (1 / years) - 1
 
 
-def analyze(ticker: str, commodity_forecasts: dict | None = None) -> dict:
+def _end_month(label: str) -> str | None:
+    """'TTM to 2026Q3' -> '2026-09', 'FY2025' -> '2025-12'."""
+    import re
+    if m := re.search(r"(\d{4})Q([1-4])", label):
+        return f"{m.group(1)}-{int(m.group(2)) * 3:02d}"
+    if m := re.search(r"FY(\d{4})", label):
+        return f"{m.group(1)}-12"
+    return None
+
+
+def analyze(ticker: str, commodity_forecasts: dict | None = None, *, fin: dict | None = None,
+            quote: dict | None = None, fx: float | None = None, as_of: str | None = None,
+            commodity_hist: dict | None = None, cpi: dict | None = None, ops: dict | None = None) -> dict:
+    """Full analysis of one company.
+
+    Live use passes only `commodity_forecasts` (+ hist/cpi/ops). The backtest passes
+    point-in-time `fin`, `quote`, `fx` and `as_of` so nothing from the future leaks in.
+    """
     company = get_company(ticker) or {"ticker": ticker.upper(), "name": ticker.upper(), "country": "", "mix": {}}
-    fin = company_financials(ticker)
+    fin = fin or company_financials(ticker)
     annual = to_table(fin, "annual")
     quarterly = to_table(fin, "quarterly")
     ccy = fin["currency"]
-    fx = market.fx_to_usd(ccy)
+    fx = fx if fx is not None else market.fx_to_usd(ccy)
 
     flows, flows_label = _ttm(quarterly, annual)
     bal, bal_label = _latest_balance(quarterly, annual)
 
-    quote = market.stock_quote(ticker)
+    quote = quote or market.stock_quote(ticker)
     price = quote["price"]
     shares = bal.get("shares_outstanding")
     if not shares:
@@ -153,7 +170,16 @@ def analyze(ticker: str, commodity_forecasts: dict | None = None) -> dict:
             }
         next_period = _next_period_estimate(quarterly, company["mix"], commodity_forecasts)
 
+    valuation_info = None
+    if commodity_hist and cpi:
+        valuation_info = _valuation(company, flows, flows_label, annual, quote, fx, ev_usd, mcap_usd, net_debt,
+                                    commodity_hist, cpi, commodity_forecasts or {}, ops, as_of)
+
     flags = _flags(ratios, growth, quote, annual)
+    if valuation_info and valuation_info.get("cycle_premium") is not None \
+            and valuation_info["cycle_premium"] > valuation.CYCLE_WARNING:
+        flags.append({"type": "watch", "text": f"Earnings ride a peak: its commodities are "
+                      f"{valuation_info['cycle_premium']:.0%} above long-run prices"})
 
     def table_rows(tbl):
         return [{"period": p, **row} for p, row in tbl.items()]
@@ -185,10 +211,70 @@ def analyze(ticker: str, commodity_forecasts: dict | None = None) -> dict:
         "scenarios": scenarios,
         "next_period": next_period,
         "flags": flags,
+        "valuation": valuation_info,
         "annual": table_rows(annual),
         "quarterly": table_rows(quarterly),
         "sources": {m: d["concepts"] for m, d in fin["metrics"].items()},
     }
+
+
+def _valuation(company, flows, flows_label, annual, quote, fx, ev_usd, mcap_usd, net_debt,
+               commodity_hist, cpi, forecasts, ops, as_of):
+    """Normalised and forward valuation, own-history comparison and the value score."""
+    from datetime import date
+    mix = {k: v for k, v in (company.get("mix") or {}).items() if v > 0 and k in commodity_hist}
+    as_of = as_of or date.today().isoformat()[:7]
+    end_m = _end_month(flows_label) or as_of
+    decks = {k: valuation.deck_for(k, commodity_hist[k], cpi, as_of, forecasts.get(k)) for k in mix}
+    embedded = {k: valuation.trailing_avg_price(commodity_hist[k], end_m) for k in mix}
+    long_run = {k: d["long_run"] for k, d in decks.items()}
+    forward = {k: d["forward_12m"] or d["spot"] for k, d in decks.items()}
+    vol, vol_quote = valuation.production_change(ops)
+    views = valuation.earnings_views(flows, mix, embedded, long_run, forward, vol)
+    mult = valuation.multiples(views, ev_usd, mcap_usd, fx)
+
+    months = quote.get("monthly") or {"dates": [], "close": []}
+    month_price = {d[:7]: c for d, c in zip(months["dates"], months["close"]) if d[:7] <= as_of}
+    past = valuation.own_history_ev_ebitda(
+        [{"period": p, **r} for p, r in (annual.items() if isinstance(annual, dict) else annual)
+         if p < as_of[:4]], month_price, fx, ADR_RATIO.get(company["ticker"], 1))
+    cur_ev = (mult.get("current") or {}).get("ev_to_ebitda")
+    hist_pct = valuation.history_percentile(cur_ev, [p["ev_to_ebitda"] for p in past])
+    vs = valuation.value_score(mult, hist_pct)
+
+    total_share = sum(mix.values())
+    prem = [(mix[k], d["cycle_premium"]) for k, d in decks.items() if d["cycle_premium"] is not None]
+    cycle = sum(w * p for w, p in prem) / sum(w for w, _ in prem) if prem else None
+    n_ebitda = (views.get("normalised") or {}).get("ebitda")
+    return {
+        "as_of": as_of,
+        "earnings_period_end": end_m,
+        "decks": decks,
+        "embedded_prices": embedded,
+        "views": views,
+        "multiples": mult,
+        "own_history": past,
+        "history_percentile": hist_pct,
+        "value_score": vs["score"],
+        "value_components": vs["components"],
+        "cycle_premium": cycle,
+        "mix_covered": total_share,
+        "normalised_net_debt_to_ebitda": _norm_leverage(net_debt, n_ebitda),
+        "production_change": vol,
+        "production_evidence": vol_quote,
+        "ops": ops,
+        "assumptions": "Costs held constant when prices change; EBITDA scales with volume; 30% tax on "
+                       "EBITDA changes for free cash flow; long-run price = 10-year average in today's dollars.",
+    }
+
+
+def _norm_leverage(net_debt, n_ebitda):
+    """Net debt / normalised EBITDA. Debt with no normalised profit counts as very high (99×)."""
+    if net_debt is None or n_ebitda is None:
+        return None
+    if n_ebitda > 0:
+        return net_debt / n_ebitda
+    return 99.0 if net_debt > 0 else 0.0
 
 
 def _quarter_avg(dates, closes, year: int, q: int):
@@ -214,7 +300,7 @@ def _next_period_estimate(quarterly: dict, mix: dict, forecasts: dict):
     covered = 0.0
     for key, share in mix.items():
         fc = forecasts.get(key)
-        if not fc:
+        if not fc or "history" not in fc:
             continue
         h = fc["history"]
         p_last = _quarter_avg(h["dates"], h["close"], y, q)
@@ -289,6 +375,41 @@ SCORE_COMPONENTS = {
 
 
 def score_universe(analyses: list[dict]) -> list[dict]:
+    """Quality (relative) + Value (absolute, through-the-cycle) and the opportunity rule.
+
+    Also returns the legacy single score so the backtest can compare old vs new rules.
+    """
+    legacy = {r["ticker"]: r for r in legacy_score_universe(analyses)}
+    rows = []
+    for a in analyses:
+        v = a.get("valuation") or {}
+        rows.append({"ticker": a["ticker"],
+                     "normalised_net_debt_to_ebitda": v.get("normalised_net_debt_to_ebitda",
+                                                            a["ratios"].get("net_debt_to_ebitda")),
+                     "ebitda_margin": a["ratios"].get("ebitda_margin"),
+                     "fcf_margin": a["ratios"].get("fcf_margin"),
+                     "roe": a["ratios"].get("roe"),
+                     "revenue_cagr_3y": a["growth"].get("revenue_cagr_3y")})
+    q = valuation.quality_scores(rows)
+    out = []
+    for a in analyses:
+        v = a.get("valuation") or {}
+        qs, vs = q[a["ticker"]]["score"], v.get("value_score")
+        combined = round((qs + vs) / 2) if qs is not None and vs is not None else None
+        out.append({
+            "ticker": a["ticker"],
+            "quality": qs, "quality_components": q[a["ticker"]]["components"],
+            "value": vs, "value_components": v.get("value_components"),
+            "score": combined,
+            "opportunity": valuation.opportunity(qs, vs),
+            "legacy_score": legacy[a["ticker"]]["score"],
+            "legacy_opportunity": legacy[a["ticker"]]["opportunity"],
+            "components": q[a["ticker"]]["components"],
+        })
+    return out
+
+
+def legacy_score_universe(analyses: list[dict]) -> list[dict]:
     """Percentile-rank each metric within the universe and combine into 0-100.
 
     Transparent by design: every component and weight is shown in the UI.

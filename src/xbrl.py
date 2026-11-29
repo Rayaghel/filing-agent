@@ -257,13 +257,34 @@ def extract_metric(facts: dict, metric: str) -> dict:
     }
 
 
-def company_financials(ticker: str) -> dict:
-    """All standard metrics for a ticker, straight from SEC XBRL."""
+def relevant_facts(raw: dict) -> dict:
+    """Keep only the concepts this module reads (much smaller; used by the backtest)."""
+    wanted = {(t, c) for spec in CONCEPTS.values() for t, cs in spec.items() for c in cs}
+    facts = raw.get("facts", {})
+    return {"entityName": raw.get("entityName"),
+            "facts": {t: {c: v for c, v in d.items() if (t, c) in wanted} for t, d in facts.items()}}
+
+
+def filed_before(raw: dict, date: str) -> dict:
+    """Point-in-time view: only facts that had been filed on or before `date` (YYYY-MM-DD)."""
+    out = {}
+    for t, concepts in raw["facts"].items():
+        out[t] = {}
+        for c, v in concepts.items():
+            units = {u: [f for f in fs if f.get("filed", "9999") <= date] for u, fs in v["units"].items()}
+            units = {u: fs for u, fs in units.items() if fs}
+            if units:
+                out[t][c] = {"units": units}
+    return {"entityName": raw.get("entityName"), "facts": out}
+
+
+def company_financials(ticker: str, raw: dict | None = None) -> dict:
+    """All standard metrics for a ticker, straight from SEC XBRL (or from `raw` facts if given)."""
     tmap = edgar.ticker_map()
     info = tmap.get(ticker.upper())
     if not info:
         raise ValueError(f"{ticker} is not an SEC filer")
-    raw = edgar.get_company_facts(info["cik"])
+    raw = raw or edgar.get_company_facts(info["cik"])
     facts = raw.get("facts", {})
     metrics = {m: extract_metric(facts, m) for m in CONCEPTS}
     currencies = [m["unit"] for k, m in metrics.items()
