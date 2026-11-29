@@ -72,7 +72,7 @@ $("#themeBtn").onclick = () => {
 try { const t = localStorage.getItem("theme"); if (t) document.documentElement.dataset.theme = t; } catch (_) {}
 
 /* ---------------- charts (ECharts, themed from tokens) ---------------- */
-function disposeCharts() { state.charts.forEach((c) => c.dispose()); state.charts = []; }
+function disposeCharts() { state.charts.forEach((c) => c.dispose()); state.charts = []; ttChart = null; }
 window.addEventListener("resize", () => state.charts.forEach((c) => c.resize()));
 
 function baseChart(el, option) {
@@ -487,6 +487,20 @@ async function renderCommodity(key) {
       <p class="xs muted" style="margin:8px 0 0">${esc(d.scenarios.method)}</p>
     </section>
 
+    <section class="card" id="ttCard">
+      <div class="card-head"><div><h2>${term("time_travel", "Time travel")}</h2>
+        <p class="muted small">Go back in time: what did each model forecast then, and what actually happened?</p></div>
+        <div class="row">
+          <div class="seg" id="ttPresets">${[3, 6, 12, 24, 36].map((m) => `<button data-m="${m}" class="${m === 6 ? "on" : ""}">${m < 12 ? m + "m" : m / 12 + "y"} ago</button>`).join("")}</div>
+          <input type="range" id="ttSlider" min="1" max="60" value="6" style="width:160px" aria-label="Months back">
+          <span class="small num" id="ttLabel" style="min-width:110px"></span>
+        </div></div>
+      <div class="grid grid-2">
+        <div class="chart tall" id="ttChart"></div>
+        <div id="ttResults"><div class="skeleton">Fitting models…</div></div>
+      </div>
+    </section>
+
     <section class="grid grid-2">
       <div class="card">
         <div class="card-head"><div><h2>Backtest</h2>
@@ -544,6 +558,71 @@ async function renderCommodity(key) {
     ],
     legend: { data: ["History", "ARIMA", "Mean reversion", "Random walk", ...(mm.futures.points.length ? ["Futures"] : [])] },
   });
+  setupTimeTravel(key, dp);
+}
+
+/* ---------------- time travel ---------------- */
+let ttTimer = null, ttChart = null;
+function setupTimeTravel(key, dp) {
+  const slider = $("#ttSlider");
+  const go = (m) => {
+    slider.value = m;
+    $("#ttPresets").querySelectorAll("button").forEach((b) => b.classList.toggle("on", +b.dataset.m === +m));
+    clearTimeout(ttTimer);
+    ttTimer = setTimeout(() => drawTimeTravel(key, +m, dp), 200);
+  };
+  slider.oninput = (e) => go(e.target.value);
+  $("#ttPresets").querySelectorAll("button").forEach((b) => b.onclick = () => go(b.dataset.m));
+  go(6);
+}
+
+async function drawTimeTravel(key, monthsBack, dp) {
+  $("#ttLabel").textContent = `${monthsBack} months back…`;
+  const t = await api(`/api/commodity/${key}/time-travel?months_back=${monthsBack}`);
+  if (+$("#ttSlider").value !== monthsBack) return; // a newer request superseded this one
+  $("#ttLabel").textContent = `as of ${t.as_of}`;
+  const hist = t.history, n = hist.dates.length;
+  const x = [...hist.dates, ...t.months];
+  const pad = (arr) => [...Array(n - 1).fill(null), t.start_price, ...arr];
+  const m = t.models;
+  const lo = pad(m.arima.lo80), hi = pad(m.arima.hi80);
+  if (ttChart) { ttChart.dispose(); state.charts = state.charts.filter((c) => c !== ttChart); }
+  ttChart = baseChart($("#ttChart"), {
+    tooltip: { valueFormatter: (v) => (v === null || v === undefined ? "—" : num(v, dp)) },
+    xAxis: { type: "category", data: x, boundaryGap: false },
+    yAxis: { type: "value", scale: true },
+    series: [
+      { name: "band-lo", type: "line", data: lo, stack: "band", symbol: "none", lineStyle: { opacity: 0 }, tooltip: { show: false } },
+      { name: "band", type: "line", data: hi.map((h, i) => (h === null ? null : h - lo[i])), stack: "band", symbol: "none",
+        lineStyle: { opacity: 0 }, areaStyle: { color: css("--band") }, tooltip: { show: false } },
+      { name: "Known then", type: "line", data: [...hist.close, ...t.months.map(() => null)], showSymbol: false,
+        color: css("--text-primary"), lineStyle: { width: 2 },
+        markLine: { symbol: "none", silent: true, lineStyle: { type: "solid", color: css("--axis") },
+          label: { formatter: "as of " + t.as_of, color: css("--text-secondary"), position: "insideStartTop" }, data: [{ xAxis: t.as_of }] } },
+      { name: "What happened", type: "line", data: [...Array(n - 1).fill(null), t.start_price, ...t.actual],
+        color: series(7), lineStyle: { width: 2, type: "dotted" }, symbolSize: 7 },
+      { name: "ARIMA", type: "line", data: pad(m.arima.mean), showSymbol: false, color: series(1), lineStyle: { width: 2 } },
+      { name: "Mean reversion", type: "line", data: pad(m.mean_reversion.mean), showSymbol: false, color: series(2), lineStyle: { width: 2 } },
+      { name: "Random walk", type: "line", data: pad(m.random_walk.mean), showSymbol: false, color: css("--text-tertiary"), lineStyle: { width: 1.5, type: "dashed" } },
+    ],
+    legend: { data: ["Known then", "What happened", "ARIMA", "Mean reversion", "Random walk"] },
+  });
+  const realised = t.actual.length;
+  const order = ["random_walk", "arima", "mean_reversion"];
+  const dir = (s) => s.direction_correct === null ? "—" : s.direction_correct ? `<span class="badge good">▲ right</span>` : `<span class="badge bad">▼ wrong</span>`;
+  $("#ttResults").innerHTML = `
+    <div class="grid grid-2" style="margin-bottom:12px">
+      ${stat("Price then", num(t.start_price, dp), t.as_of)}
+      ${stat(`Price ${realised}m later`, num(t.actual.at(-1), dp), pct(t.actual.at(-1) / t.start_price - 1, 1) + " actual move")}
+    </div>
+    <div class="table-wrap"><table class="data"><thead><tr><th>Model</th><th>Forecast at ${realised}m</th><th>Miss</th><th>Avg miss</th><th>Direction</th></tr></thead><tbody>
+      ${order.map((k) => { const s = m[k].score; return `<tr><td>${term(k, m[k].label)}${t.best_model === k ? ` <span class="badge accent">lowest avg miss</span>` : ""}</td>
+        <td>${num(m[k].mean[realised - 1], dp)}</td><td class="${s.error_at_last < 0 ? "neg" : ""}">${pct(s.error_at_last, 1)}</td>
+        <td>${pct(s.mape, 1)}</td><td>${dir(s)}</td></tr>`; }).join("")}
+    </tbody></table></div>
+    <p class="small" style="margin:12px 0 4px">Actual price stayed inside the ARIMA 80% band in <b>${pct(t.arima_band_hit_rate)}</b> of months.</p>
+    <ul class="list xs muted">${t.caveats.map((c) => `<li>${esc(c)}</li>`).join("")}
+      <li>The latest month is month-to-date. One date can be lucky — slide around, and check the backtest table for the average.</li></ul>`;
 }
 
 /* ======================================================================
@@ -554,7 +633,7 @@ function renderLearn() {
   const groups = [
     ["Financial statements", ["revenue", "cost_of_sales", "gross_profit", "operating_income", "ebit", "ebitda", "dna", "net_income", "operating_cash_flow", "capex", "free_cash_flow", "cash", "total_debt", "net_debt", "equity"]],
     ["Ratios & valuation", ["gross_margin", "ebitda_margin", "fcf_margin", "roe", "current_ratio", "net_debt_to_ebitda", "pe", "ev_to_ebitda", "fcf_yield", "price_to_book", "drawdown_52w", "score"]],
-    ["Commodity forecasting", ["random_walk", "arima", "mean_reversion", "futures", "incentive_price", "cost_floor", "mape", "hit_rate", "sensitivity", "next_period"]],
+    ["Commodity forecasting", ["random_walk", "arima", "mean_reversion", "futures", "time_travel", "incentive_price", "cost_floor", "mape", "hit_rate", "sensitivity", "next_period"]],
   ];
   app.innerHTML = `<section><h1>Learn</h1><p class="muted">Every term used in the app, with why it matters for mining companies.</p></section>
     ${groups.map(([title, keys]) => `<section class="card"><div class="card-head"><h2>${title}</h2></div>

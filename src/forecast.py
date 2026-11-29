@@ -180,3 +180,62 @@ def forecast_commodity(key: str) -> dict:
         "backtest": bt,
         "scenarios": scenarios,
     }
+
+
+def time_travel(key: str, months_back: int, horizon: int = HORIZON) -> dict:
+    """Re-run the models as if today were `months_back` months ago.
+
+    Only data available at that date is used to fit the models (no peeking),
+    then the forecasts are compared with what actually happened afterwards.
+    Caveats: the mean-reversion anchor is today's estimate, and historical
+    futures curves are not freely available, so the futures model is omitted.
+    """
+    hist, dates, logp = _monthly_log(key)
+    months_back = int(max(1, min(months_back, len(logp) - 121)))
+    cut = len(logp) - months_back           # index of the first "future" month
+    train = logp[:cut]
+    as_of = dates[cut - 1][:7]
+    anchors = ANCHORS.get(key)
+    anchor_log = math.log(anchors["incentive"]) if anchors else None
+
+    ar_mean, ar_lo, ar_hi = _arima_forecast(train, horizon)
+    mr_mean, _, _, _ = _mean_reversion_forecast(train, horizon, anchor_log)
+    start_price = float(math.exp(train[-1]))
+    months = [_add_months(as_of, k) for k in range(1, horizon + 1)]
+    actual = [round(float(math.exp(v)), 4) for v in logp[cut:cut + horizon]]
+
+    def score(pred):
+        n = len(actual)
+        if n == 0:
+            return None
+        errs = [abs(p / a - 1) for p, a in zip(pred[:n], actual)]
+        flat = abs(pred[n - 1] / start_price - 1) < 1e-9
+        direction_ok = None if flat else (pred[n - 1] > start_price) == (actual[-1] > start_price)
+        return {"mape": float(np.mean(errs)), "error_at_last": float(pred[n - 1] / actual[-1] - 1),
+                "direction_correct": direction_ok, "months_realised": n}
+
+    models = {
+        "random_walk": {"label": "Random walk (no change)", "mean": [start_price] * horizon},
+        "arima": {"label": "ARIMA(1,1,1)", "mean": ar_mean.round(4).tolist(),
+                  "lo80": ar_lo.round(4).tolist(), "hi80": ar_hi.round(4).tolist()},
+        "mean_reversion": {"label": "Mean reversion", "mean": mr_mean.round(4).tolist()},
+    }
+    for m in models.values():
+        m["score"] = score(m["mean"])
+    inside = [lo <= a <= hi for a, lo, hi in zip(actual, ar_lo, ar_hi)]
+    ranked = sorted((k for k in models if models[k]["score"]), key=lambda k: models[k]["score"]["mape"])
+
+    return {
+        "key": key, "label": hist["label"], "unit": hist["unit"],
+        "as_of": as_of, "months_back": months_back, "start_price": start_price,
+        "history": {"dates": [d[:7] for d in dates[max(0, cut - 36):cut]],
+                    "close": [round(float(math.exp(v)), 4) for v in logp[max(0, cut - 36):cut]]},
+        "months": months, "actual": actual, "models": models,
+        "arima_band_hit_rate": float(np.mean(inside)) if inside else None,
+        "best_model": ranked[0] if ranked else None,
+        "caveats": [
+            "Models were fitted only on prices available up to " + as_of + ".",
+            "Futures-curve forecasts are omitted: historical curves aren't freely available.",
+        ] + (["Mean reversion uses today's incentive-price estimate, which wasn't known then (slight look-ahead)."]
+             if anchors else []),
+    }

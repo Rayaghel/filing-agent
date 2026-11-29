@@ -52,6 +52,14 @@ def commodity(key: str):
     return _read(PROCESSED_DIR / "commodities" / f"{key}.json")
 
 
+@app.get("/api/commodity/{key}/time-travel")
+def commodity_time_travel(key: str, months_back: int = 6):
+    if key not in COMMODITIES:
+        raise HTTPException(404, "Unknown commodity")
+    from src.forecast import time_travel
+    return time_travel(key, months_back)
+
+
 @app.get("/api/glossary")
 def get_glossary():
     return glossary.as_dict()

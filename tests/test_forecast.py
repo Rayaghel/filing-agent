@@ -43,3 +43,25 @@ def test_score_prefers_low_leverage_high_margin_and_flags_opportunity():
     assert rows["GOOD"]["score"] > rows["MID"]["score"] > rows["BAD"]["score"]
     assert rows["GOOD"]["opportunity"] is True
     assert rows["BAD"]["opportunity"] is False
+
+
+def test_time_travel_uses_no_future_data(monkeypatch):
+    """Changing prices after the as-of date must not change the forecasts."""
+    import src.forecast as fc
+    rng = np.random.default_rng(2)
+    base = list(np.exp(np.log(4) + np.cumsum(rng.normal(0, 0.04, 300))))
+    dates = [f"{2000 + i // 12}-{i % 12 + 1:02d}-01" for i in range(300)]
+
+    def fake_history(close):
+        return lambda key: {"dates": dates, "close": close, "label": "X", "unit": "u", "source": "s",
+                            "price": close[-1]}
+
+    monkeypatch.setattr(fc, "commodity_history", fake_history(base))
+    a = fc.time_travel("copper", 12)
+    shocked = base[:-12] + [v * 3 for v in base[-12:]]
+    monkeypatch.setattr(fc, "commodity_history", fake_history(shocked))
+    b = fc.time_travel("copper", 12)
+    assert a["as_of"] == b["as_of"]
+    for m in ("arima", "mean_reversion", "random_walk"):
+        assert a["models"][m]["mean"] == b["models"][m]["mean"]
+    assert a["actual"] != b["actual"]

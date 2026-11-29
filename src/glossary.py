@@ -72,6 +72,8 @@ GLOSSARY = {
                 "Market-implied expectation plus storage/financing costs. Upward slope = contango, downward = backwardation (tight market)."),
     "incentive_price": ("Incentive price", "The price needed to justify building new mines. Acts as a long-run ceiling/anchor.", ""),
     "cost_floor": ("Cost-curve floor", "Price at which the highest-cost 10% of producers lose money (90th percentile of the industry cost curve). Acts as a soft floor.", ""),
+    "time_travel": ("Time travel", "Re-runs each model using only the prices that existed at a past date, then overlays what actually happened.",
+                    "One snapshot can be lucky or unlucky; slide through many dates (or read the backtest table) before trusting a model."),
     "mape": ("MAPE", "Mean absolute percentage error in the backtest: average size of the miss. Lower is better.", ""),
     "hit_rate": ("Direction hit rate", "Share of backtest forecasts that got the direction (up/down) right. 50% = coin flip.", ""),
     "sensitivity": ("Commodity sensitivity", "Estimated change in annual EBITDA if the commodity price moves 10%, holding volumes and costs constant.",
