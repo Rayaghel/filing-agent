@@ -1,8 +1,12 @@
 import requests
 
-HEADERS = {"User-Agent": "rayaghel@gmail.com"}
+from src import http
+from src.config import SEC_USER_AGENT
+
+HEADERS = {"User-Agent": SEC_USER_AGENT}
 TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik}.json"
+FACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"
 
 
 def ticker_to_cik(ticker: str) -> str:
@@ -44,6 +48,32 @@ def get_document(cik: str, accession_number: str, filename: str) -> str:
     response = requests.get(url, headers=HEADERS)
     response.raise_for_status()
     return response.text
+
+
+def ticker_map() -> dict[str, dict]:
+    """All SEC tickers -> {cik, title}. Cached for a day."""
+    data = http.get(TICKERS_URL, max_age_hours=24)
+    return {
+        v["ticker"]: {"cik": str(v["cik_str"]).zfill(10), "title": v["title"]}
+        for v in data.values()
+    }
+
+
+def get_company_facts(cik: str) -> dict:
+    """Every XBRL fact the company has ever filed (cached)."""
+    return http.get(FACTS_URL.format(cik=cik), max_age_hours=12)
+
+
+def get_submissions(cik: str) -> dict:
+    """Filing index for a company (cached)."""
+    return http.get(SUBMISSIONS_URL.format(cik=cik), max_age_hours=6)
+
+
+def filing_url(cik: str, accession_number: str, filename: str) -> str:
+    return (
+        f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/"
+        f"{accession_number.replace('-', '')}/{filename}"
+    )
 
 
 if __name__ == "__main__":
