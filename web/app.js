@@ -331,6 +331,24 @@ async function renderCompany(ticker) {
 
     ${d.flags.length ? `<section class="row">${d.flags.map(flagBadge).join("")}</section>` : ""}
 
+    <section class="card" id="chatCard">
+      <div class="card-head"><div><h2>Ask about ${esc(d.ticker)}</h2>
+        <p class="muted small">Answers come only from this company's data on this page: filings, score, peers and the AI filing summary.</p></div>
+        <span class="badge">${state.status.static ? "Needs the live server" : "DeepSeek Flash"}</span></div>
+      <div class="chat-log" id="chatLog"></div>
+      <div class="row" id="chatSuggest" style="margin:8px 0">${[
+        srow && srow.score !== null ? `Why is the score ${srow.score}?` : "How is the score calculated?",
+        "What are the biggest risks?",
+        "Is it cheap compared with peers?",
+        `How exposed is it to ${Object.keys(d.mix)[0] ? Object.keys(d.mix).sort((a, b) => d.mix[b] - d.mix[a])[0].replace("_", " ") : "commodity"} prices?`,
+        "What did the latest filing say?",
+      ].map((q) => `<button class="chip-btn" data-q="${esc(q)}">${esc(q)}</button>`).join("")}</div>
+      <form class="chat-form" id="chatForm">
+        <input class="search" id="chatInput" placeholder="Ask a question about ${esc(d.name)}…" autocomplete="off" aria-label="Question">
+        <button class="btn primary" id="chatSend">Ask</button>
+      </form>
+    </section>
+
     <section class="card">
       <div class="card-head"><div><h2>Financial history</h2>
         <p class="muted small">Every number comes directly from XBRL filed with the SEC. Click any row to chart it; hover a name for its meaning.</p></div>
@@ -449,6 +467,8 @@ async function renderCompany(ticker) {
   });
   drawFin();
 
+  setupChat(d);
+
   if ($("#llmBtn")) $("#llmBtn").onclick = async (e) => {
     const btn = e.target;
     btn.disabled = true; btn.textContent = "Reading filing… (~30–60s)";
@@ -487,6 +507,82 @@ function renderLLM(d) {
     ${s.commodity_outlook && s.commodity_outlook.length ? `<h3 style="margin-top:12px">Commodity outlook (management's view)</h3>
       ${s.commodity_outlook.map((c) => `<div class="small" style="margin:6px 0"><b>${esc(c.commodity)}:</b> ${esc(c.statement)}${c.quote ? `<div class="quote xs">“${esc(c.quote)}”</div>` : ""}</div>`).join("")}` : ""}
     ${list("Risks", s.risks)}`;
+}
+
+/* ---------------- company chat ---------------- */
+const chatHistory = {}; // ticker -> [{role, content}] (kept while the page is open)
+
+/** Minimal, safe markdown: escapes first, then bold/italic/code, lists, tables, paragraphs. */
+function md(text) {
+  const inline = (t) => esc(t)
+    .replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
+    .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<i>$2</i>")
+    .replace(/`([^`]+)`/g, "<code>$1</code>");
+  const lines = String(text).split("\n");
+  let html = "", i = 0;
+  while (i < lines.length) {
+    const l = lines[i];
+    if (/^\s*\|.*\|\s*$/.test(l)) {
+      const rows = [];
+      while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) rows.push(lines[i++]);
+      const cells = (r) => r.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+      const body = rows.filter((r) => !/^\s*\|[\s:|-]+\|\s*$/.test(r));
+      html += `<div class="table-wrap"><table class="data"><thead><tr>${cells(body[0]).map((c) => `<th>${inline(c)}</th>`).join("")}</tr></thead><tbody>${
+        body.slice(1).map((r) => `<tr>${cells(r).map((c) => `<td>${inline(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+      continue;
+    }
+    if (/^\s*([-*]|\d+\.)\s+/.test(l)) {
+      const ordered = /^\s*\d+\./.test(l);
+      const items = [];
+      while (i < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i])) items.push(lines[i++].replace(/^\s*([-*]|\d+\.)\s+/, ""));
+      html += `<${ordered ? "ol" : "ul"} class="list">${items.map((x) => `<li>${inline(x)}</li>`).join("")}</${ordered ? "ol" : "ul"}>`;
+      continue;
+    }
+    if (/^#{1,4}\s+/.test(l)) { html += `<h3>${inline(l.replace(/^#+\s+/, ""))}</h3>`; i++; continue; }
+    if (l.trim() === "") { i++; continue; }
+    const para = [];
+    while (i < lines.length && lines[i].trim() !== "" && !/^\s*(\||[-*]\s|\d+\.\s|#)/.test(lines[i])) para.push(lines[i++]);
+    if (para.length) html += `<p>${inline(para.join(" "))}</p>`; else i++;
+  }
+  return html;
+}
+
+function setupChat(d) {
+  const log = $("#chatLog"), form = $("#chatForm"), input = $("#chatInput");
+  const hist = (chatHistory[d.ticker] = chatHistory[d.ticker] || []);
+  const draw = (pending) => {
+    log.innerHTML = hist.map((m) => `<div class="msg ${m.role}">${m.role === "user" ? esc(m.content) : md(m.content)}</div>`).join("")
+      + (pending ? `<div class="msg assistant muted">Thinking…</div>` : "");
+    log.hidden = !hist.length && !pending;
+    log.scrollTop = log.scrollHeight;
+  };
+  draw(false);
+  if (state.status.static) {
+    input.disabled = true; $("#chatSend").disabled = true;
+    input.placeholder = "Chat needs the live server — this snapshot is read-only";
+    $("#chatSuggest").hidden = true;
+    return;
+  }
+  const ask = async (q) => {
+    q = q.trim();
+    if (!q) return;
+    hist.push({ role: "user", content: q });
+    input.value = ""; $("#chatSend").disabled = true;
+    draw(true);
+    try {
+      const r = await api(`/api/company/${d.ticker}/chat`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages: hist }),
+      });
+      hist.push({ role: "assistant", content: r.reply });
+    } catch (e) {
+      hist.push({ role: "assistant", content: `Couldn't get an answer: ${e.message}` });
+    }
+    $("#chatSend").disabled = false;
+    draw(false);
+    input.focus();
+  };
+  form.onsubmit = (e) => { e.preventDefault(); ask(input.value); };
+  $("#chatSuggest").querySelectorAll("[data-q]").forEach((b) => b.onclick = () => ask(b.dataset.q));
 }
 
 /* ======================================================================

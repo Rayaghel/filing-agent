@@ -23,7 +23,7 @@ SEC_USER_AGENT = os.environ.get("SEC_USER_AGENT", "filing-agent/0.1 admin@filing
 # Any OpenAI-compatible chat API works; DeepSeek is the default.
 LLM_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "")
 LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "https://api.deepseek.com")
-LLM_MODEL_FAST = os.environ.get("LLM_MODEL_FAST", "deepseek-chat")
+LLM_MODEL_FAST = os.environ.get("LLM_MODEL_FAST", "deepseek-flash")  # cheap: chat
 LLM_MODEL_SMART = os.environ.get("LLM_MODEL_SMART", "deepseek-chat")
 
 for d in (CACHE_DIR, PROCESSED_DIR):

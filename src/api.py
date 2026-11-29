@@ -84,6 +84,22 @@ def analyze_filing(ticker: str, force: bool = False):
     return result
 
 
+@app.post("/api/company/{ticker}/chat")
+def company_chat(ticker: str, body: dict):
+    if not llm.is_configured():
+        raise HTTPException(400, "LLM not configured — set DEEPSEEK_API_KEY and restart the server")
+    from src import chat
+    messages = body.get("messages") or []
+    if not messages or messages[-1].get("role") != "user":
+        raise HTTPException(400, "Send at least one user message")
+    try:
+        return {"reply": chat.answer(ticker, messages)}
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+    except Exception as e:
+        raise HTTPException(502, f"Chat failed: {e}")
+
+
 @app.post("/api/refresh")
 def refresh():
     if _refresh_state["running"]:
