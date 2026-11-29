@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Filing Agent</title>
+  <link rel="stylesheet" href="/static/design-system.css">
+  <script src="/static/vendor/echarts.min.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#/"><span class="brand-mark"></span>Filing Agent</a>
+    <nav class="nav" id="nav">
+      <a href="#/" data-nav="screener">Screener</a>
+      <a href="#/commodity/copper" data-nav="commodity">Commodities</a>
+      <a href="#/learn" data-nav="learn">Learn</a>
+    </nav>
+    <div class="spacer"></div>
+    <input class="search" id="search" placeholder="Jump to ticker…" list="tickers" style="width:160px">
+    <datalist id="tickers"></datalist>
+    <button class="btn" id="themeBtn" title="Toggle light/dark theme">Theme</button>
+  </header>
+  <main class="page" id="app"><div class="skeleton">Loading…</div></main>
+  <div class="tip" id="tip"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

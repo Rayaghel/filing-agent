@@ -1,0 +1,45 @@
+"""Forecast model sanity checks on synthetic price series (no network)."""
+import math
+
+import numpy as np
+
+from src.forecast import _ar1_params, _mean_reversion_forecast, backtest
+from src.fundamentals import score_universe
+
+
+def test_mean_reversion_moves_toward_anchor():
+    rng = np.random.default_rng(0)
+    logp = np.log(5.0) + np.cumsum(rng.normal(0, 0.01, 200)) * 0.1
+    logp[-1] = math.log(8.0)  # far above anchor
+    mean, lo, hi, half_life = _mean_reversion_forecast(logp, 12, math.log(5.0))
+    assert mean[-1] < 8.0
+    assert all(lo < mean) and all(mean < hi)
+
+
+def test_ar1_phi_bounded():
+    x = np.log(np.linspace(3, 6, 300))
+    mu, phi, sigma = _ar1_params(x, None)
+    assert 0 <= phi <= 0.995
+
+
+def test_backtest_reports_all_models():
+    rng = np.random.default_rng(1)
+    logp = np.log(4) + np.cumsum(rng.normal(0, 0.05, 240))
+    bt = backtest(logp, None, horizons=(3, 12), n_origins=20)
+    for m in ("random_walk", "arima", "mean_reversion"):
+        assert bt[m]["3"]["mape"] is not None and bt[m]["3"]["n"] > 0
+
+
+def _a(t, nde, margin, dd):
+    return {"ticker": t, "growth": {"revenue_cagr_3y": 0.1},
+            "ratios": {"net_debt_to_ebitda": nde, "ebitda_margin": margin, "fcf_margin": margin / 2,
+                       "roe": 0.1, "ev_to_ebitda": 6, "fcf_yield": 0.05},
+            "market": {"drawdown_52w": dd}}
+
+
+def test_score_prefers_low_leverage_high_margin_and_flags_opportunity():
+    rows = {r["ticker"]: r for r in score_universe([
+        _a("GOOD", -0.5, 0.6, -0.4), _a("MID", 1.0, 0.4, -0.1), _a("BAD", 4.0, 0.1, -0.5)])}
+    assert rows["GOOD"]["score"] > rows["MID"]["score"] > rows["BAD"]["score"]
+    assert rows["GOOD"]["opportunity"] is True
+    assert rows["BAD"]["opportunity"] is False

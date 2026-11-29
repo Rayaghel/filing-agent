@@ -1,0 +1,182 @@
+"""Commodity price forecasting with established statistical methods.
+
+No LLM is involved here. Every model is a standard, documented technique and
+is backtested so you can see how much (or little) to trust it:
+
+1. Random walk ("no change")   - the benchmark every forecaster must beat.
+2. ARIMA(1,1,1) on log prices  - classic Box-Jenkins time-series model.
+3. Mean reversion to an anchor - AR(1) on log price pulled toward a long-run
+   level set by the industry cost curve / incentive price (fundamental view).
+4. Futures curve               - the price the market is paying today for
+   delivery in future months (market-implied expectation, not backtested
+   here because historical curves are not freely available).
+"""
+import math
+import warnings
+
+import numpy as np
+
+from src.market import commodity_history, futures_curve
+from src.universe import COMMODITIES
+
+LB_PER_TONNE = 2204.62
+
+# Long-run fundamental anchors, in each commodity's native unit, with sources.
+# These are published third-party estimates, not model outputs.
+ANCHORS = {
+    "copper": {
+        "floor": 3.75, "floor_label": "90th–95th pct cost curve (~3.5–4.0 $/lb, Wood Mackenzie)",
+        "incentive": 5.00, "incentive_label": "Incentive price for new mines (Macquarie ~$10.2k/t ≈ 4.6 $/lb; UBS 5.5 $/lb)",
+    },
+}
+
+HORIZON = 12
+
+
+def _monthly_log(key: str, years: int = 25):
+    h = commodity_history(key)
+    dates, close = h["dates"], np.array(h["close"], dtype=float)
+    n = years * 12
+    return h, dates[-n:], np.log(close[-n:])
+
+
+def _arima_forecast(logp: np.ndarray, steps: int):
+    from statsmodels.tsa.arima.model import ARIMA
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res = ARIMA(logp, order=(1, 1, 1)).fit()
+        fc = res.get_forecast(steps)
+        mean = fc.predicted_mean
+        ci80 = fc.conf_int(alpha=0.2)
+    return np.exp(mean), np.exp(ci80[:, 0]), np.exp(ci80[:, 1])
+
+
+def _ar1_params(logp: np.ndarray, anchor_log: float | None):
+    """Estimate phi in (x_t - mu) = phi (x_{t-1} - mu) + e. mu fixed to anchor if given."""
+    mu = anchor_log if anchor_log is not None else logp.mean()
+    x = logp - mu
+    phi = float(np.dot(x[1:], x[:-1]) / np.dot(x[:-1], x[:-1]))
+    phi = min(max(phi, 0.0), 0.995)
+    sigma = float(np.std(x[1:] - phi * x[:-1]))
+    return mu, phi, sigma
+
+
+def _mean_reversion_forecast(logp: np.ndarray, steps: int, anchor_log: float | None):
+    mu, phi, sigma = _ar1_params(logp, anchor_log)
+    x0 = logp[-1] - mu
+    mean, lo, hi = [], [], []
+    var = 0.0
+    for h in range(1, steps + 1):
+        m = mu + (phi ** h) * x0
+        var = var * phi ** 2 + sigma ** 2
+        sd = math.sqrt(var)
+        mean.append(math.exp(m))
+        lo.append(math.exp(m - 1.2816 * sd))
+        hi.append(math.exp(m + 1.2816 * sd))
+    half_life = math.log(0.5) / math.log(phi) if 0 < phi < 1 else None
+    return np.array(mean), np.array(lo), np.array(hi), half_life
+
+
+def backtest(logp: np.ndarray, anchor_log: float | None, horizons=(3, 6, 12), n_origins: int = 60,
+             min_train: int = 120) -> dict:
+    """Rolling-origin backtest. Returns mean absolute % error per model and horizon."""
+    errors = {m: {h: [] for h in horizons} for m in ("random_walk", "arima", "mean_reversion")}
+    hits = {m: {h: [] for h in horizons} for m in ("arima", "mean_reversion")}
+    T = len(logp)
+    maxh = max(horizons)
+    start = max(min_train, T - n_origins - maxh)
+    for origin in range(start, T - maxh, 2):  # every 2nd month keeps it fast
+        train = logp[:origin]
+        last = math.exp(train[-1])
+        try:
+            ar, _, _ = _arima_forecast(train, maxh)
+        except Exception:
+            continue
+        mr, _, _, _ = _mean_reversion_forecast(train, maxh, anchor_log)
+        for h in horizons:
+            actual = math.exp(logp[origin + h - 1])
+            errors["random_walk"][h].append(abs(last / actual - 1))
+            errors["arima"][h].append(abs(ar[h - 1] / actual - 1))
+            errors["mean_reversion"][h].append(abs(mr[h - 1] / actual - 1))
+            up = actual > last
+            hits["arima"][h].append((ar[h - 1] > last) == up)
+            hits["mean_reversion"][h].append((mr[h - 1] > last) == up)
+    out = {}
+    for m, by_h in errors.items():
+        out[m] = {}
+        for h, e in by_h.items():
+            out[m][str(h)] = {
+                "mape": float(np.mean(e)) if e else None,
+                "direction_hit_rate": float(np.mean(hits[m][h])) if m in hits and hits[m][h] else None,
+                "n": len(e),
+            }
+    return out
+
+
+def _add_months(iso: str, k: int) -> str:
+    y, m = int(iso[:4]), int(iso[5:7])
+    m0 = m - 1 + k
+    return f"{y + m0 // 12}-{m0 % 12 + 1:02d}"
+
+
+def _clean_curve(curve: list[dict]) -> list[dict]:
+    """Drop illiquid contracts whose last trade is far off its neighbours."""
+    if len(curve) < 3:
+        return curve
+    prices = [c["price"] for c in curve]
+    med = float(np.median(prices))
+    return [c for c in curve if abs(c["price"] / med - 1) < 0.15]
+
+
+def forecast_commodity(key: str) -> dict:
+    hist, dates, logp = _monthly_log(key)
+    spot = hist["price"] or float(math.exp(logp[-1]))
+    anchors = ANCHORS.get(key)
+    anchor_log = math.log(anchors["incentive"]) if anchors else None
+
+    last_month = dates[-1][:7]
+    months = [_add_months(last_month, k) for k in range(1, HORIZON + 1)]
+
+    ar_mean, ar_lo, ar_hi = _arima_forecast(logp, HORIZON)
+    mr_mean, mr_lo, mr_hi, half_life = _mean_reversion_forecast(logp, HORIZON, anchor_log)
+    curve = _clean_curve(futures_curve(key)) if "curve_root" in COMMODITIES[key] else []
+    curve_12 = next((c["price"] for c in curve if c["month"] == months[-1]), None)
+    if curve_12 is None and curve:
+        curve_12 = curve[min(len(curve), HORIZON) - 1]["price"]
+
+    bt = backtest(logp, anchor_log)
+
+    base_candidates = [float(ar_mean[-1]), float(mr_mean[-1])] + ([curve_12] if curve_12 else [])
+    scenarios = {
+        "bear": float(ar_lo[-1]),
+        "base": float(np.mean(base_candidates)),
+        "bull": float(ar_hi[-1]),
+        "horizon_months": HORIZON,
+        "method": "Bear/bull = lower/upper edge of the ARIMA 80% band at 12 months "
+                  "(roughly a 1-in-10 outcome each side); base = average of the ARIMA, "
+                  "mean-reversion and futures-curve 12-month points.",
+    }
+
+    return {
+        "key": key,
+        "label": hist["label"],
+        "unit": hist["unit"],
+        "source": hist["source"],
+        "spot": spot,
+        "history": {"dates": dates[-120:], "close": [round(math.exp(v), 4) for v in logp[-120:]]},
+        "models": {
+            "random_walk": {"label": "Random walk (no change)", "months": months, "mean": [spot] * HORIZON},
+            "arima": {"label": "ARIMA(1,1,1)", "months": months, "mean": ar_mean.round(4).tolist(),
+                      "lo80": ar_lo.round(4).tolist(), "hi80": ar_hi.round(4).tolist()},
+            "mean_reversion": {
+                "label": "Mean reversion to " + ("incentive price" if anchors else "25y average"),
+                "months": months, "mean": mr_mean.round(4).tolist(),
+                "lo80": mr_lo.round(4).tolist(), "hi80": mr_hi.round(4).tolist(),
+                "half_life_months": round(half_life, 1) if half_life else None,
+            },
+            "futures": {"label": "Futures curve (market-implied)", "points": curve},
+        },
+        "anchors": anchors,
+        "backtest": bt,
+        "scenarios": scenarios,
+    }

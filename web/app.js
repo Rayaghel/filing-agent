@@ -1,0 +1,568 @@
+/* Filing Agent — single-page UI. Hash routes:
+ *   #/                 screener
+ *   #/company/FCX      company detail
+ *   #/commodity/copper commodity + forecast models
+ *   #/learn            glossary
+ */
+const $ = (sel, el = document) => el.querySelector(sel);
+const app = $("#app");
+const state = { glossary: {}, screener: null, status: {}, charts: [] };
+
+/* ---------------- utilities ---------------- */
+const api = async (path, opts) => {
+  const r = await fetch(path, opts);
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+  return r.json();
+};
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+function money(v, ccy = "USD", digits = 1) {
+  if (v === null || v === undefined || isNaN(v)) return "—";
+  const a = Math.abs(v), sign = v < 0 ? "−" : "";
+  const sym = ccy === "USD" ? "$" : ccy ? ccy + " " : "";
+  if (a >= 1e12) return `${sign}${sym}${(a / 1e12).toFixed(digits)}T`;
+  if (a >= 1e9) return `${sign}${sym}${(a / 1e9).toFixed(digits)}B`;
+  if (a >= 1e6) return `${sign}${sym}${(a / 1e6).toFixed(0)}M`;
+  if (a >= 1e3) return `${sign}${sym}${(a / 1e3).toFixed(0)}K`;
+  return `${sign}${sym}${a.toFixed(2)}`;
+}
+const pct = (v, d = 0) => (v === null || v === undefined || isNaN(v) ? "—" : `${v < 0 ? "−" : ""}${Math.abs(v * 100).toFixed(d)}%`);
+const mult = (v, d = 1) => (v === null || v === undefined || isNaN(v) ? "—" : `${v < 0 ? "−" : ""}${Math.abs(v).toFixed(d)}×`);
+const num = (v, d = 2) => (v === null || v === undefined || isNaN(v) ? "—" : Number(v).toLocaleString(undefined, { maximumFractionDigits: d, minimumFractionDigits: d }));
+
+/** A glossary-aware label: hover shows definition. */
+function term(key, label) {
+  const g = state.glossary[key];
+  const text = label || (g ? g.term : key);
+  return g ? `<span class="term" data-term="${key}">${esc(text)}</span>` : esc(text);
+}
+
+const FLAG_ICON = { good: "▲", bad: "▼", watch: "●" };
+const flagBadge = (f) => `<span class="badge ${f.type}">${FLAG_ICON[f.type] || ""} ${esc(f.text)}</span>`;
+const scorePill = (s) => s === null || s === undefined ? `<span class="score">—</span>`
+  : `<span class="score ${s >= 65 ? "hi" : s < 35 ? "lo" : ""}">${s}</span>`;
+
+/* ---------------- tooltip ---------------- */
+const tip = $("#tip");
+document.addEventListener("mouseover", (e) => {
+  const t = e.target.closest("[data-term]");
+  if (!t) return;
+  const g = state.glossary[t.dataset.term];
+  if (!g) return;
+  tip.innerHTML = `<b>${esc(g.term)}</b>${esc(g.definition)}${g.why ? `<div class="why">${esc(g.why)}</div>` : ""}`;
+  const r = t.getBoundingClientRect();
+  tip.classList.add("show");
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  let x = Math.min(window.innerWidth - w - 12, Math.max(12, r.left));
+  let y = r.bottom + 8;
+  if (y + h > window.innerHeight - 8) y = r.top - h - 8;
+  tip.style.left = x + "px"; tip.style.top = y + "px";
+});
+document.addEventListener("mouseout", (e) => { if (e.target.closest("[data-term]")) tip.classList.remove("show"); });
+
+/* ---------------- theme ---------------- */
+$("#themeBtn").onclick = () => {
+  const cur = document.documentElement.dataset.theme
+    || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  document.documentElement.dataset.theme = cur === "dark" ? "light" : "dark";
+  try { localStorage.setItem("theme", document.documentElement.dataset.theme); } catch (_) {}
+  route();
+};
+try { const t = localStorage.getItem("theme"); if (t) document.documentElement.dataset.theme = t; } catch (_) {}
+
+/* ---------------- charts (ECharts, themed from tokens) ---------------- */
+function disposeCharts() { state.charts.forEach((c) => c.dispose()); state.charts = []; }
+window.addEventListener("resize", () => state.charts.forEach((c) => c.resize()));
+
+function baseChart(el, option) {
+  const c = echarts.init(el, null, { renderer: "svg" });
+  const ink2 = css("--text-secondary"), grid = css("--grid"), axis = css("--axis");
+  const defaults = {
+    textStyle: { fontFamily: css("--font-sans"), color: ink2 },
+    grid: { left: 8, right: 16, top: 28, bottom: 8, containLabel: true },
+    tooltip: {
+      trigger: "axis", backgroundColor: css("--surface-1"), borderColor: css("--border-strong"),
+      textStyle: { color: css("--text-primary"), fontSize: 12 }, axisPointer: { lineStyle: { color: axis } },
+    },
+    legend: { top: 0, left: 0, icon: "roundRect", itemWidth: 10, itemHeight: 10, textStyle: { color: ink2, fontSize: 12 } },
+  };
+  const ax = (a) => ({
+    axisLine: { lineStyle: { color: axis } }, axisTick: { show: false },
+    axisLabel: { color: ink2, fontSize: 11 }, splitLine: { lineStyle: { color: grid } }, ...a,
+  });
+  option.xAxis = Array.isArray(option.xAxis) ? option.xAxis.map(ax) : ax(option.xAxis || {});
+  option.yAxis = Array.isArray(option.yAxis) ? option.yAxis.map(ax) : ax(option.yAxis || {});
+  option.yAxis.splitLine = option.yAxis.splitLine || { lineStyle: { color: grid } };
+  c.setOption({ ...defaults, ...option, tooltip: { ...defaults.tooltip, ...(option.tooltip || {}) },
+    legend: option.legend === false ? { show: false } : { ...defaults.legend, ...(option.legend || {}) } });
+  state.charts.push(c);
+  return c;
+}
+const series = (i) => css(`--series-${i}`);
+const shortMoney = (v) => {
+  const a = Math.abs(v);
+  if (a >= 1e9) return (v / 1e9).toFixed(a >= 1e10 ? 0 : 1) + "B";
+  if (a >= 1e6) return (v / 1e6).toFixed(0) + "M";
+  return v;
+};
+
+/* ---------------- router ---------------- */
+async function route() {
+  disposeCharts();
+  tip.classList.remove("show");
+  const [, page, arg] = (location.hash || "#/").slice(1).split("/");
+  document.querySelectorAll("[data-nav]").forEach((a) =>
+    a.classList.toggle("active", a.dataset.nav === (page || "screener")));
+  try {
+    if (page === "company") await renderCompany(arg);
+    else if (page === "commodity") await renderCommodity(arg || "copper");
+    else if (page === "learn") renderLearn();
+    else await renderScreener();
+  } catch (e) {
+    app.innerHTML = `<div class="card empty">Couldn't load this page: ${esc(e.message)}</div>`;
+  }
+  window.scrollTo(0, 0);
+}
+window.addEventListener("hashchange", route);
+
+$("#search").addEventListener("change", (e) => {
+  const v = e.target.value.trim().toUpperCase();
+  if (v) location.hash = `#/company/${v}`;
+  e.target.value = "";
+});
+
+/* ======================================================================
+   SCREENER
+   ====================================================================== */
+const SCREENER_COLS = [
+  { key: "score", label: "Score", term: "score", fmt: (r) => scorePill(r.score) },
+  { key: "drawdown_52w", label: "From 52w high", term: "drawdown_52w", fmt: (r) => pct(r.drawdown_52w) },
+  { key: "market_cap_usd", label: "Mkt cap", term: "market_cap", fmt: (r) => money(r.market_cap_usd) },
+  { key: "ev_to_ebitda", label: "EV/EBITDA", term: "ev_to_ebitda", fmt: (r) => mult(r.ev_to_ebitda) },
+  { key: "pe", label: "P/E", term: "pe", fmt: (r) => mult(r.pe) },
+  { key: "fcf_yield", label: "FCF yield", term: "fcf_yield", fmt: (r) => pct(r.fcf_yield, 1) },
+  { key: "ebitda_margin", label: "EBITDA mgn", term: "ebitda_margin", fmt: (r) => pct(r.ebitda_margin) },
+  { key: "net_debt_to_ebitda", label: "ND/EBITDA", term: "net_debt_to_ebitda", fmt: (r) => mult(r.net_debt_to_ebitda) },
+  { key: "roe", label: "ROE", term: "roe", fmt: (r) => pct(r.roe) },
+  { key: "revenue_cagr_3y", label: "Rev 3y", term: "revenue_cagr_3y", fmt: (r) => pct(r.revenue_cagr_3y) },
+];
+let screenerSort = { key: "score", dir: -1 };
+let screenerFilter = { commodity: "all", onlyOpp: false };
+
+async function renderScreener() {
+  const [scr, comms] = await Promise.all([api("/api/screener"), api("/api/commodities")]);
+  state.screener = scr;
+  const commodities = [...new Set(scr.rows.flatMap((r) => r.commodities))];
+  const opps = scr.rows.filter((r) => r.opportunity);
+  const newFilings = scr.rows.filter((r) => r.new_filing);
+
+  app.innerHTML = `
+    <section class="row" style="justify-content:space-between">
+      <div><h1>Mining fundamentals screener</h1>
+        <div class="muted small">${scr.rows.length} companies · SEC XBRL filings (US, Canada, Australia/UK, South Africa) · updated ${new Date(scr.updated).toLocaleString()}</div></div>
+      <button class="btn" id="refreshBtn">↻ Refresh data</button>
+    </section>
+
+    <section class="grid grid-4" id="commStrip">
+      ${comms.filter((c) => ["copper", "gold", "silver", "aluminum"].includes(c.key)).map((c) => {
+        const chg = c.scenarios.base / c.spot - 1;
+        return `<a class="stat" href="#/commodity/${c.key}" style="text-decoration:none;color:inherit">
+          <div class="stat-label">${c.label} · ${c.unit}</div>
+          <div class="stat-value num">${num(c.spot, c.spot > 100 ? 0 : 2)}</div>
+          <div class="stat-sub">12-mo base case ${num(c.scenarios.base, c.spot > 100 ? 0 : 2)} (${pct(chg, 1)})</div></a>`;
+      }).join("")}
+    </section>
+
+    <section class="grid grid-2">
+      <div class="card">
+        <div class="card-head"><div><h2>Opportunity watch</h2>
+          <p class="muted small">Score ≥ 60 <i>and</i> share price ≥ 25% below its 52-week high.</p></div>
+          <span class="badge watch">● ${opps.length} flagged</span></div>
+        ${opps.length ? `<div class="stack">${opps.slice(0, 8).map((r) => `
+          <a class="row" href="#/company/${r.ticker}" style="justify-content:space-between;color:inherit;text-decoration:none">
+            <span class="row" style="gap:8px">${scorePill(r.score)} <b>${r.ticker}</b> <span class="muted small">${esc(r.name)}</span></span>
+            <span class="small num">${pct(r.drawdown_52w)} · EV/EBITDA ${mult(r.ev_to_ebitda)}</span></a>`).join("")}</div>`
+          : `<div class="muted small">Nothing meets both conditions right now.</div>`}
+      </div>
+      <div class="card">
+        <div class="card-head"><div><h2>How the score works</h2>
+          <p class="muted small">Each metric is ranked against the other companies here (percentile), then weighted.</p></div></div>
+        <div class="stack small">${Object.entries(scr.weights).map(([k, w]) => `
+          <div class="row" style="justify-content:space-between"><span>${term(k)}</span>
+          <span class="row" style="gap:8px"><span style="display:inline-block;height:6px;border-radius:3px;background:var(--series-1);width:${w * 300}px"></span>
+          <span class="num muted" style="width:32px;text-align:right">${Math.round(w * 100)}%</span></span></div>`).join("")}
+        </div>
+        ${newFilings.length ? `<hr><div class="small"><b>New filings since last refresh:</b> ${newFilings.map((r) => `<a href="#/company/${r.ticker}">${r.ticker}</a>`).join(", ")}</div>` : ""}
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head"><h2>All companies</h2>
+        <div class="row">
+          <select id="fComm"><option value="all">All commodities</option>${commodities.map((c) =>
+            `<option value="${c}" ${screenerFilter.commodity === c ? "selected" : ""}>${c.replace("_", " ")}</option>`).join("")}</select>
+          <label class="small row" style="gap:6px"><input type="checkbox" id="fOpp" ${screenerFilter.onlyOpp ? "checked" : ""}> Opportunities only</label>
+        </div></div>
+      <div class="table-wrap"><table class="data" id="scrTable"></table></div>
+      <p class="xs muted" style="margin:12px 0 0">Ratios use trailing-twelve-month figures where quarterly data exists, otherwise the latest fiscal year. Click a row to open the company.</p>
+    </section>`;
+
+  fillDatalist(scr.rows);
+  $("#fComm").onchange = (e) => { screenerFilter.commodity = e.target.value; drawScreenerTable(); };
+  $("#fOpp").onchange = (e) => { screenerFilter.onlyOpp = e.target.checked; drawScreenerTable(); };
+  $("#refreshBtn").onclick = async (e) => {
+    e.target.disabled = true; e.target.textContent = "Refreshing… (~1 min)";
+    await api("/api/refresh", { method: "POST" });
+    const poll = setInterval(async () => {
+      const s = await api("/api/status");
+      if (!s.refresh.running) { clearInterval(poll); route(); }
+    }, 3000);
+  };
+  drawScreenerTable();
+}
+
+function drawScreenerTable() {
+  let rows = state.screener.rows.filter((r) =>
+    (screenerFilter.commodity === "all" || r.commodities.includes(screenerFilter.commodity)) &&
+    (!screenerFilter.onlyOpp || r.opportunity));
+  const { key, dir } = screenerSort;
+  rows = [...rows].sort((a, b) => {
+    const x = a[key], y = b[key];
+    if (x === null || x === undefined) return 1;
+    if (y === null || y === undefined) return -1;
+    return (x - y) * dir;
+  });
+  $("#scrTable").innerHTML = `
+    <thead><tr><th>Company</th>${SCREENER_COLS.map((c) =>
+      `<th class="sortable" data-sort="${c.key}">${term(c.term, c.label)}${screenerSort.key === c.key ? (dir < 0 ? " ↓" : " ↑") : ""}</th>`).join("")}<th style="text-align:left">Signals</th></tr></thead>
+    <tbody>${rows.map((r) => `
+      <tr class="clickable" data-t="${r.ticker}">
+        <td><b>${r.ticker}</b> <span class="muted">${esc(r.name)}</span>
+          <div class="xs muted">${r.country} · ${r.commodities.slice(0, 3).map((c) => c.replace("_", " ")).join(", ") || "—"}</div></td>
+        ${SCREENER_COLS.map((c) => `<td>${c.fmt(r)}</td>`).join("")}
+        <td style="text-align:left">${r.opportunity ? `<span class="badge watch">● Opportunity</span> ` : ""}${r.new_filing ? `<span class="badge accent">New filing</span> ` : ""}${r.flags.filter((f) => f.type === "bad").slice(0, 1).map(flagBadge).join("")}</td>
+      </tr>`).join("")}</tbody>`;
+  $("#scrTable").querySelectorAll("th[data-sort]").forEach((th) => th.onclick = () => {
+    const k = th.dataset.sort;
+    screenerSort = { key: k, dir: screenerSort.key === k ? -screenerSort.dir : -1 };
+    drawScreenerTable();
+  });
+  $("#scrTable").querySelectorAll("tr[data-t]").forEach((tr) => tr.onclick = (e) => {
+    if (!e.target.closest(".term")) location.hash = `#/company/${tr.dataset.t}`;
+  });
+}
+
+function fillDatalist(rows) {
+  $("#tickers").innerHTML = rows.map((r) => `<option value="${r.ticker}">${esc(r.name)}</option>`).join("");
+}
+
+/* ======================================================================
+   COMPANY
+   ====================================================================== */
+const STATEMENT = [
+  ["Income statement", ["revenue", "cost_of_sales", "gross_profit", "ebitda", "ebit", "dna", "interest_expense", "net_income", "eps_diluted"]],
+  ["Cash flow", ["operating_cash_flow", "capex", "free_cash_flow", "dividends_paid"]],
+  ["Balance sheet", ["cash", "total_debt", "net_debt", "total_assets", "total_liabilities", "equity", "shares_outstanding"]],
+];
+
+async function renderCompany(ticker) {
+  const d = await api(`/api/company/${ticker}`);
+  const ccy = d.currency, m = d.market, r = d.ratios;
+  const scr = state.screener || await api("/api/screener").catch(() => null);
+  const srow = scr && scr.rows.find((x) => x.ticker === d.ticker);
+  if (scr) fillDatalist(scr.rows);
+
+  app.innerHTML = `
+    <section class="row" style="justify-content:space-between;align-items:flex-start">
+      <div>
+        <div class="xs muted"><a href="#/">Screener</a> / ${d.ticker}</div>
+        <h1>${esc(d.name)} <span class="muted" style="font-weight:500">${d.ticker}</span></h1>
+        <div class="row small muted" style="margin-top:4px">
+          <span>${d.country}</span>·<span>${d.taxonomy === "ifrs-full" ? "IFRS" : "US GAAP"} · reports in ${ccy}</span>·
+          ${Object.entries(d.mix).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<a class="chip" href="#/commodity/${k}">${k.replace("_", " ")} ~${Math.round(v * 100)}%</a>`).join(" ")}
+        </div>
+      </div>
+      <div class="row">${srow ? `<span class="small muted">${term("score", "Score")}</span> ${scorePill(srow.score)}` : ""}
+        ${srow && srow.opportunity ? `<span class="badge watch">● Opportunity watch</span>` : ""}</div>
+    </section>
+
+    <section class="grid grid-4">
+      ${stat("Share price", `${m.currency === "USD" ? "$" : ""}${num(m.price)}`, `52w ${num(m.low_52w)} – ${num(m.high_52w)}`)}
+      ${stat(term("drawdown_52w", "From 52w high"), pct(m.drawdown_52w), `10y high drawdown ${pct(m.drawdown_10y)}`)}
+      ${stat(term("market_cap", "Market cap"), money(m.market_cap_usd), `${term("ev", "EV")} ${money(m.ev_usd)}`)}
+      ${stat(term("ev_to_ebitda"), mult(r.ev_to_ebitda), `${term("pe")} ${mult(r.pe)} · ${term("fcf_yield")} ${pct(r.fcf_yield, 1)}`)}
+      ${stat(term("ebitda_margin"), pct(r.ebitda_margin), `${term("net_margin")} ${pct(r.net_margin)}`)}
+      ${stat(term("net_debt_to_ebitda"), mult(r.net_debt_to_ebitda), `${term("current_ratio")} ${num(r.current_ratio)}`)}
+      ${stat(term("roe"), pct(r.roe), `${term("price_to_book")} ${mult(r.price_to_book)}`)}
+      ${stat(term("revenue", "Revenue"), money(d.flows.revenue, ccy), d.flows_basis.split(" (")[0])}
+    </section>
+
+    ${d.flags.length ? `<section class="row">${d.flags.map(flagBadge).join("")}</section>` : ""}
+
+    <section class="card">
+      <div class="card-head"><div><h2>Financial history</h2>
+        <p class="muted small">Every number comes directly from XBRL filed with the SEC. Click any row to chart it; hover a name for its meaning.</p></div>
+        <div class="seg" id="freqSeg"><button data-f="annual" class="on">Annual</button><button data-f="quarterly">Quarterly</button></div></div>
+      <div class="grid grid-2">
+        <div><div class="row" style="justify-content:space-between"><h3 id="chartTitle"></h3><span class="xs muted" id="chartUnit"></span></div>
+          <div class="chart" id="histChart"></div></div>
+        <div><h3>Margins</h3><div class="chart" id="marginChart"></div></div>
+      </div>
+      <hr>
+      <div class="table-wrap" style="max-height:520px;overflow:auto"><table class="data" id="finTable"></table></div>
+      <p class="xs muted" style="margin:10px 0 0">Values in ${ccy}. Quarterly Q4 and cash-flow quarters are derived (FY − Q1..Q3, or differences of year-to-date figures) — see sources below.</p>
+    </section>
+
+    <section class="grid grid-2">
+      <div class="card">
+        <div class="card-head"><div><h2>${term("sensitivity", "Commodity sensitivity")}</h2>
+          <p class="muted small">Annual EBITDA impact of a 10% price move, volumes &amp; costs held constant.</p></div></div>
+        ${d.sensitivity.length ? `<table class="data"><thead><tr><th>Commodity</th><th>Rev. share</th><th>Δ EBITDA / 10%</th><th>% of EBITDA</th></tr></thead><tbody>
+          ${d.sensitivity.map((s) => `<tr><td><a href="#/commodity/${s.commodity}">${s.label}</a></td><td>~${pct(s.revenue_share)}</td><td>${money(s.ebitda_change_per_10pct, ccy)}</td><td>${pct(s.ebitda_change_pct)}</td></tr>`).join("")}
+          </tbody></table>` : `<div class="muted small">No commodity mix configured for this company.</div>`}
+        <p class="xs muted" style="margin:10px 0 0">Revenue mix is approximate (configured in <code>src/universe.py</code>); next step is extracting segment revenue from filings.</p>
+      </div>
+      <div class="card">
+        <div class="card-head"><div><h2>12-month price scenarios</h2>
+          <p class="muted small">EBITDA if commodity prices move to each forecast scenario (statistical models — see commodity pages).</p></div></div>
+        ${d.scenarios ? `<table class="data"><thead><tr><th>Scenario</th><th>Revenue</th><th>EBITDA</th><th>Implied EV/EBITDA</th></tr></thead><tbody>
+          ${["bear", "base", "bull"].map((k) => `<tr><td>${k[0].toUpperCase() + k.slice(1)}</td><td>${money(d.scenarios[k].revenue, ccy)}</td><td class="${d.scenarios[k].ebitda < 0 ? "neg" : ""}">${money(d.scenarios[k].ebitda, ccy)}</td><td>${mult(d.scenarios[k].ev_to_ebitda)}</td></tr>`).join("")}
+          <tr><td class="muted">Current (${d.flows_basis.split(" (")[0]})</td><td>${money(d.flows.revenue, ccy)}</td><td>${money(d.flows.ebitda, ccy)}</td><td>${mult(r.ev_to_ebitda)}</td></tr>
+          </tbody></table>` : `<div class="muted small">Not enough data (needs revenue, EBITDA and a commodity mix).</div>`}
+        ${d.next_period ? `<hr><div class="small"><b>${term("next_period", "Next-period revenue estimate")}</b> · ${d.next_period.next_period}<br>
+          <span class="num" style="font-size:var(--text-lg);font-weight:650">${money(d.next_period.estimated_revenue, ccy)}</span>
+          <span class="muted">vs ${money(d.next_period.last_revenue, ccy)} in ${d.next_period.last_period} (${pct(d.next_period.price_effect_pct, 1)} price effect)</span></div>` : ""}
+      </div>
+    </section>
+
+    <section class="grid grid-2">
+      <div class="card">
+        <div class="card-head"><div><h2>Latest filing — AI read</h2>
+          <p class="muted small">The LLM only reads and summarises text; it never produces the numbers above.</p></div>
+          <button class="btn primary" id="llmBtn">${d.llm && !d.llm.error ? "Re-analyse" : "Analyse latest filing"}</button></div>
+        <div id="llmBox">${renderLLM(d)}</div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Share price (10y, monthly)</h2></div>
+        <div class="chart" id="priceChart"></div>
+        <hr>
+        <h3 style="margin-bottom:8px">Recent filings</h3>
+        <div class="stack small">${(d.filings || []).slice(0, 8).map((f) => `<div class="row" style="justify-content:space-between">
+          <span><span class="chip">${f.form}</span> ${f.filed}</span><a href="${f.url}" target="_blank" rel="noopener">Open on SEC ↗</a></div>`).join("") || `<span class="muted">—</span>`}</div>
+      </div>
+    </section>
+
+    <section class="card">
+      <details><summary class="small"><b>Data sources (audit trail)</b> — which XBRL concept each metric came from</summary>
+        <table class="data" style="margin-top:12px"><tbody>${Object.entries(d.sources).map(([k, v]) =>
+          `<tr><td>${term(k)}</td><td style="text-align:left" class="xs muted">${v.length ? v.map(esc).join(", ") : "not filed"}</td></tr>`).join("")}</tbody></table>
+        <p class="xs muted">Flows basis: ${esc(d.flows_basis)} · Balance sheet: ${esc(d.balance_basis)} · CIK ${d.cik} · FX ${ccy}→USD ${num(d.fx_to_usd, 4)}${d.market.adr_ratio > 1 ? ` · ADR ratio ${d.market.adr_ratio}` : ""}</p>
+      </details>
+    </section>`;
+
+  /* ---- financial table + charts ---- */
+  let freq = "annual", selected = "revenue";
+  const drawFin = () => {
+    const rows = (freq === "annual" ? d.annual : d.quarterly).filter((x) => Object.keys(x).length > 3);
+    const periods = rows.map((x) => x.period).slice(freq === "annual" ? -10 : -12);
+    const byP = Object.fromEntries(rows.map((x) => [x.period, x]));
+    const fmtCell = (k, v) => k === "eps_diluted" ? num(v) : k === "shares_outstanding" ? (v ? (v / 1e6).toFixed(0) + "M" : "—") : money(v, "", 1);
+    $("#finTable").innerHTML = `<thead><tr><th>${ccy}</th>${periods.map((p) => `<th>${freq === "annual" ? "FY" + p : p}</th>`).join("")}</tr></thead><tbody>
+      ${STATEMENT.map(([sec, keys]) => `<tr class="section"><td colspan="${periods.length + 1}">${sec}</td></tr>` +
+        keys.map((k) => `<tr class="clickable ${k === selected ? "selected" : ""}" data-k="${k}"><td>${term(k)}</td>${periods.map((p) => {
+          const v = byP[p] && byP[p][k];
+          return `<td class="${v < 0 ? "neg" : ""}">${v === undefined || v === null ? "—" : fmtCell(k, v)}</td>`;
+        }).join("")}</tr>`).join("")).join("")}</tbody>`;
+    $("#finTable").querySelectorAll("tr[data-k]").forEach((tr) => tr.onclick = () => { selected = tr.dataset.k; drawFin(); });
+
+    disposeCharts();
+    const vals = periods.map((p) => (byP[p] && byP[p][selected] !== undefined ? byP[p][selected] : null));
+    const g = state.glossary[selected];
+    $("#chartTitle").textContent = g ? g.term : selected;
+    $("#chartUnit").textContent = selected === "eps_diluted" ? `${ccy} per share` : selected === "shares_outstanding" ? "shares" : ccy;
+    baseChart($("#histChart"), {
+      legend: false,
+      tooltip: { valueFormatter: (v) => (v === null ? "—" : selected === "eps_diluted" ? num(v) : money(v, ccy)) },
+      xAxis: { type: "category", data: periods.map((p) => (freq === "annual" ? "FY" + p.slice(2) : p.slice(2))) },
+      yAxis: { type: "value", axisLabel: { formatter: shortMoney } },
+      series: [{ type: "bar", name: g ? g.term : selected, data: vals.map((v) => ({ value: v, itemStyle: { color: v < 0 ? css("--critical") : series(1) } })),
+        barMaxWidth: 28, itemStyle: { borderRadius: [4, 4, 0, 0] } }],
+    });
+    const margin = (k) => periods.map((p) => { const x = byP[p] || {}; return x[k] !== undefined && x.revenue ? +(x[k] / x.revenue * 100).toFixed(1) : null; });
+    baseChart($("#marginChart"), {
+      tooltip: { valueFormatter: (v) => (v === null ? "—" : v + "%") },
+      xAxis: { type: "category", data: periods.map((p) => (freq === "annual" ? "FY" + p.slice(2) : p.slice(2))) },
+      yAxis: { type: "value", axisLabel: { formatter: "{value}%" } },
+      series: [
+        { name: "Gross", type: "line", data: margin("gross_profit"), color: series(1), lineStyle: { width: 2 }, symbolSize: 6, connectNulls: true },
+        { name: "EBITDA", type: "line", data: margin("ebitda"), color: series(2), lineStyle: { width: 2 }, symbolSize: 6, connectNulls: true },
+        { name: "Net", type: "line", data: margin("net_income"), color: series(3), lineStyle: { width: 2 }, symbolSize: 6, connectNulls: true },
+        { name: "FCF", type: "line", data: margin("free_cash_flow"), color: series(7), lineStyle: { width: 2 }, symbolSize: 6, connectNulls: true },
+      ],
+    });
+    const ph = d.price_history;
+    baseChart($("#priceChart"), {
+      legend: false,
+      tooltip: { valueFormatter: (v) => num(v) },
+      xAxis: { type: "category", data: ph.dates.map((x) => x.slice(0, 7)) },
+      yAxis: { type: "value", scale: true },
+      series: [{ type: "line", name: d.ticker, data: ph.close, showSymbol: false, color: series(1), lineStyle: { width: 2 },
+        areaStyle: { color: css("--band") } }],
+    });
+  };
+  $("#freqSeg").querySelectorAll("button").forEach((b) => b.onclick = () => {
+    freq = b.dataset.f;
+    $("#freqSeg").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+    drawFin();
+  });
+  drawFin();
+
+  $("#llmBtn").onclick = async (e) => {
+    const btn = e.target;
+    btn.disabled = true; btn.textContent = "Reading filing… (~30–60s)";
+    try {
+      const res = await api(`/api/company/${d.ticker}/analyze?force=${d.llm && !d.llm.error ? "true" : "false"}`, { method: "POST" });
+      d.llm = res;
+      $("#llmBox").innerHTML = renderLLM(d);
+      btn.textContent = "Re-analyse";
+    } catch (err) {
+      $("#llmBox").innerHTML = `<div class="callout">${esc(err.message)}</div>`;
+      btn.textContent = "Analyse latest filing";
+    }
+    btn.disabled = false;
+  };
+}
+
+function stat(label, value, sub) {
+  return `<div class="stat"><div class="stat-label">${label}</div><div class="stat-value num">${value}</div>${sub ? `<div class="stat-sub">${sub}</div>` : ""}</div>`;
+}
+
+function renderLLM(d) {
+  const L = d.llm;
+  const latest = d.latest_filing;
+  const filingLine = latest ? `<div class="xs muted">Latest periodic filing: ${latest.form} filed ${latest.filed}</div>` : "";
+  if (!L) return `${filingLine}<div class="callout" style="margin-top:8px">Not analysed yet. ${state.status.llm_configured ? "Click the button to read the latest filing with the LLM." : "Set <code>DEEPSEEK_API_KEY</code> on the server to enable AI reading of filings."}</div>`;
+  if (L.error) return `${filingLine}<div class="callout" style="margin-top:8px">${esc(L.error)}</div>`;
+  const s = L.summary || {};
+  const list = (title, items) => items && items.length ? `<h3 style="margin-top:12px">${title}</h3><ul class="list small">${items.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "";
+  return `
+    <div class="xs muted">${esc(L.filing.form)} filed ${esc(L.filing.filed)} · <a href="${L.filing.url}" target="_blank" rel="noopener">source ↗</a> · tone: <b>${esc(s.tone || "—")}</b></div>
+    <p style="margin:8px 0 0"><b>${esc(s.headline || "")}</b></p>
+    ${list("Key points", s.key_points)}
+    ${list("Guidance", s.guidance)}
+    ${list("Operational events", s.operational_events)}
+    ${list("Unit costs", s.unit_costs)}
+    ${s.commodity_outlook && s.commodity_outlook.length ? `<h3 style="margin-top:12px">Commodity outlook (management's view)</h3>
+      ${s.commodity_outlook.map((c) => `<div class="small" style="margin:6px 0"><b>${esc(c.commodity)}:</b> ${esc(c.statement)}${c.quote ? `<div class="quote xs">“${esc(c.quote)}”</div>` : ""}</div>`).join("")}` : ""}
+    ${list("Risks", s.risks)}`;
+}
+
+/* ======================================================================
+   COMMODITY
+   ====================================================================== */
+async function renderCommodity(key) {
+  const [d, all] = await Promise.all([api(`/api/commodity/${key}`), api("/api/commodities")]);
+  const dp = d.spot > 100 ? 0 : 2;
+  const bt = d.backtest;
+  const mm = d.models;
+  app.innerHTML = `
+    <section class="row" style="justify-content:space-between">
+      <div><h1>${d.label} <span class="muted" style="font-weight:500">${d.unit}</span></h1>
+        <div class="muted small">${esc(d.source)}</div></div>
+      <div class="seg">${all.map((c) => `<button class="${c.key === key ? "on" : ""}" onclick="location.hash='#/commodity/${c.key}'">${c.label}</button>`).join("")}</div>
+    </section>
+
+    <section class="grid grid-4">
+      ${stat("Spot", num(d.spot, dp), "latest")}
+      ${stat("Bear (12m)", num(d.scenarios.bear, dp), pct(d.scenarios.bear / d.spot - 1, 0) + " vs spot")}
+      ${stat("Base (12m)", num(d.scenarios.base, dp), pct(d.scenarios.base / d.spot - 1, 1) + " vs spot")}
+      ${stat("Bull (12m)", num(d.scenarios.bull, dp), pct(d.scenarios.bull / d.spot - 1, 0) + " vs spot")}
+    </section>
+
+    <section class="card">
+      <div class="card-head"><div><h2>History &amp; 12-month model forecasts</h2>
+        <p class="muted small">Shaded band = ARIMA 80% interval. All models are statistical — no LLM involved.</p></div></div>
+      <div class="chart tall" id="fcChart"></div>
+      <p class="xs muted" style="margin:8px 0 0">${esc(d.scenarios.method)}</p>
+    </section>
+
+    <section class="grid grid-2">
+      <div class="card">
+        <div class="card-head"><div><h2>Backtest</h2>
+          <p class="muted small">Rolling forecasts over the past ~5 years. Lower ${term("mape", "MAPE")} is better; ${term("hit_rate", "hit rate")} &gt; 50% beats a coin flip.</p></div></div>
+        <table class="data"><thead><tr><th>Model</th><th>3m MAPE</th><th>6m MAPE</th><th>12m MAPE</th><th>12m hit rate</th></tr></thead><tbody>
+          ${["random_walk", "arima", "mean_reversion"].map((m) => {
+            const best = (h) => Math.min(...["random_walk", "arima", "mean_reversion"].map((x) => bt[x][h].mape ?? 9));
+            return `<tr><td>${term(m, mm[m].label)}</td>${["3", "6", "12"].map((h) => `<td style="${bt[m][h].mape === best(h) ? "font-weight:700" : ""}">${pct(bt[m][h].mape, 1)}</td>`).join("")}<td>${bt[m]["12"].direction_hit_rate === null ? "—" : pct(bt[m]["12"].direction_hit_rate)}</td></tr>`;
+          }).join("")}
+        </tbody></table>
+        <p class="xs muted" style="margin:10px 0 0">Bold = best at that horizon. If nothing beats the random walk by much, that's the honest answer: commodity prices are hard to forecast. ${d.anchors ? "Note: the mean-reversion backtest uses today's incentive-price estimate, which flatters it slightly (look-ahead)." : ""}</p>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Models explained</h2></div>
+        <div class="stack small">
+          <div><b>${term("random_walk", mm.random_walk.label)}</b> — ${esc(state.glossary.random_walk?.definition || "")}</div>
+          <div><b>${term("arima", mm.arima.label)}</b> — 12m point ${num(mm.arima.mean.at(-1), dp)}, 80% band ${num(mm.arima.lo80.at(-1), dp)}–${num(mm.arima.hi80.at(-1), dp)}.</div>
+          <div><b>${term("mean_reversion", mm.mean_reversion.label)}</b> — 12m point ${num(mm.mean_reversion.mean.at(-1), dp)}; half-life ${mm.mean_reversion.half_life_months ?? "—"} months.</div>
+          <div><b>${term("futures", mm.futures.label)}</b> — ${mm.futures.points.length ? `${mm.futures.points.length} contracts, ${mm.futures.points[0].month} → ${mm.futures.points.at(-1).month} (${num(mm.futures.points[0].price, dp)} → ${num(mm.futures.points.at(-1).price, dp)})` : "not available for this commodity (no free futures data)"}.</div>
+          ${d.anchors ? `<hr><div><b>Fundamental anchors</b></div>
+            <div>${term("cost_floor", "Cost floor")}: ${num(d.anchors.floor, dp)} — <span class="muted">${esc(d.anchors.floor_label)}</span></div>
+            <div>${term("incentive_price", "Incentive price")}: ${num(d.anchors.incentive, dp)} — <span class="muted">${esc(d.anchors.incentive_label)}</span></div>` : ""}
+        </div>
+      </div>
+    </section>
+    <section class="card"><div class="callout">Coming next: a VAR / XGBoost driver model (US dollar, China PMI, LME/COMEX/SHFE inventories) and an LLM-collected table of published bank forecasts with sources.</div></section>`;
+
+  const histN = 60;
+  const hd = d.history.dates.slice(-histN).map((x) => x.slice(0, 7));
+  const hv = d.history.close.slice(-histN);
+  const months = mm.arima.months;
+  const x = [...hd, ...months];
+  const pad = (arr) => [...Array(hd.length - 1).fill(null), hv.at(-1), ...arr];
+  const fut = Object.fromEntries(mm.futures.points.map((p) => [p.month, p.price]));
+  const lo = pad(mm.arima.lo80), hi = pad(mm.arima.hi80);
+  const markLines = d.anchors ? [
+    { yAxis: d.anchors.floor, name: "Cost floor", label: { formatter: "Cost floor", color: css("--text-secondary"), position: "insideStartTop" } },
+    { yAxis: d.anchors.incentive, name: "Incentive", label: { formatter: "Incentive price", color: css("--text-secondary"), position: "insideStartTop" } },
+  ] : [];
+  baseChart($("#fcChart"), {
+    tooltip: { valueFormatter: (v) => (v === null || v === undefined ? "—" : num(v, dp)) },
+    xAxis: { type: "category", data: x, boundaryGap: false },
+    yAxis: { type: "value", scale: true },
+    series: [
+      { name: "band-lo", type: "line", data: lo, stack: "band", symbol: "none", lineStyle: { opacity: 0 }, tooltip: { show: false } },
+      { name: "band", type: "line", data: hi.map((h, i) => (h === null ? null : h - lo[i])), stack: "band", symbol: "none",
+        lineStyle: { opacity: 0 }, areaStyle: { color: css("--band") }, tooltip: { show: false } },
+      { name: "History", type: "line", data: [...hv, ...months.map(() => null)], showSymbol: false, color: css("--text-primary"), lineStyle: { width: 2 },
+        markLine: { symbol: "none", silent: true, lineStyle: { type: "dashed", color: css("--axis") }, data: markLines } },
+      { name: "ARIMA", type: "line", data: pad(mm.arima.mean), showSymbol: false, color: series(1), lineStyle: { width: 2 } },
+      { name: "Mean reversion", type: "line", data: pad(mm.mean_reversion.mean), showSymbol: false, color: series(2), lineStyle: { width: 2 } },
+      { name: "Random walk", type: "line", data: pad(mm.random_walk.mean), showSymbol: false, color: css("--text-tertiary"), lineStyle: { width: 1.5, type: "dashed" } },
+      ...(mm.futures.points.length ? [{ name: "Futures", type: "line", data: x.map((m) => fut[m] ?? null), connectNulls: true,
+        color: series(3), symbolSize: 8, lineStyle: { width: 2 } }] : []),
+    ],
+    legend: { data: ["History", "ARIMA", "Mean reversion", "Random walk", ...(mm.futures.points.length ? ["Futures"] : [])] },
+  });
+}
+
+/* ======================================================================
+   LEARN
+   ====================================================================== */
+function renderLearn() {
+  const g = state.glossary;
+  const groups = [
+    ["Financial statements", ["revenue", "cost_of_sales", "gross_profit", "operating_income", "ebit", "ebitda", "dna", "net_income", "operating_cash_flow", "capex", "free_cash_flow", "cash", "total_debt", "net_debt", "equity"]],
+    ["Ratios & valuation", ["gross_margin", "ebitda_margin", "fcf_margin", "roe", "current_ratio", "net_debt_to_ebitda", "pe", "ev_to_ebitda", "fcf_yield", "price_to_book", "drawdown_52w", "score"]],
+    ["Commodity forecasting", ["random_walk", "arima", "mean_reversion", "futures", "incentive_price", "cost_floor", "mape", "hit_rate", "sensitivity", "next_period"]],
+  ];
+  app.innerHTML = `<section><h1>Learn</h1><p class="muted">Every term used in the app, with why it matters for mining companies.</p></section>
+    ${groups.map(([title, keys]) => `<section class="card"><div class="card-head"><h2>${title}</h2></div>
+      <div class="grid grid-2">${keys.filter((k) => g[k]).map((k) => `<div><b>${esc(g[k].term)}</b><div class="small">${esc(g[k].definition)}</div>${g[k].why ? `<div class="xs muted" style="margin-top:4px">${esc(g[k].why)}</div>` : ""}</div>`).join("")}</div></section>`).join("")}`;
+}
+
+/* ---------------- boot ---------------- */
+(async () => {
+  [state.glossary, state.status] = await Promise.all([api("/api/glossary"), api("/api/status")]);
+  route();
+})();
