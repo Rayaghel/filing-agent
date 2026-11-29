@@ -56,13 +56,54 @@ def html_to_text(html: str) -> str:
     return text.strip()
 
 
-def latest_periodic_filing(cik: str) -> dict | None:
+MDA_RE = re.compile(r"(?i)management[’'`s]{0,2}\s+discussion\s+(and|&)\s+analysis|operating\s+and\s+financial\s+review")
+
+
+def _has_mda(cik: str, accession: str, doc: str) -> bool:
+    html = http.get(edgar.filing_url(cik, accession, doc), as_json=False, max_age_hours=24 * 30)
+    return bool(MDA_RE.search(html_to_text(html[:400_000])[:60_000]))
+
+
+def _mda_exhibit(cik: str, accession: str, primary: str, annual: bool = False) -> str | None:
+    """Foreign filers (40-F, 20-F, 6-K) put the MD&A in exhibits. Find it."""
+    idx = http.get(f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession.replace('-', '')}/index.json",
+                   max_age_hours=24 * 30)
+    docs = [d for d in idx["directory"]["item"]
+            if d["name"].lower().endswith((".htm", ".html")) and not re.match(r"R\d+\.htm", d["name"])
+            and "index" not in d["name"] and int(d.get("size") or 0) > 40_000]
+    docs.sort(key=lambda d: -int(d["size"]))
+    # Exhibits first: cover pages often *mention* the MD&A without containing it.
+    names = [d["name"] for d in docs if d["name"] != primary][:5] + [primary]
+    for name in names:
+        if _has_mda(cik, accession, name):
+            return name
+    return docs[0]["name"] if (annual and docs) else None
+
+
+def latest_periodic_filing(cik: str, max_6k: int = 10) -> dict | None:
+    """Most recent filing that contains an MD&A.
+
+    US filers: latest 10-Q/10-K. Foreign filers: the newer of the annual
+    40-F/20-F and the latest 6-K whose exhibits contain an MD&A (quarterly report).
+    """
     sub = edgar.get_submissions(cik)
     r = sub["filings"]["recent"]
+    checked_6k = 0
     for i, form in enumerate(r["form"]):
-        if form in PERIODIC_FORMS and form != "6-K":
-            return {"form": form, "filed": r["filingDate"][i], "accession": r["accessionNumber"][i],
-                    "document": r["primaryDocument"][i], "report_date": r["reportDate"][i]}
+        rec = {"form": form, "filed": r["filingDate"][i], "accession": r["accessionNumber"][i],
+               "document": r["primaryDocument"][i], "report_date": r["reportDate"][i]}
+        if form in ("10-Q", "10-K"):
+            return rec
+        if form in ("40-F", "20-F") or (form == "6-K" and checked_6k < max_6k):
+            if form == "6-K":
+                checked_6k += 1
+            try:
+                doc = _mda_exhibit(cik, rec["accession"], rec["document"], annual=form != "6-K")
+            except Exception:
+                doc = None
+            if doc:
+                rec["document"] = doc
+                return rec
     return None
 
 

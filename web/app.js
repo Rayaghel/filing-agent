@@ -318,18 +318,18 @@ async function renderCompany(ticker) {
       <div class="card">
         <div class="card-head"><div><h2>${term("sensitivity", "Commodity sensitivity")}</h2>
           <p class="muted small">Annual EBITDA impact of a 10% price move, volumes &amp; costs held constant.</p></div></div>
-        ${d.sensitivity.length ? `<table class="data"><thead><tr><th>Commodity</th><th>Rev. share</th><th>Δ EBITDA / 10%</th><th>% of EBITDA</th></tr></thead><tbody>
+        ${d.sensitivity.length ? `<div class="table-wrap"><table class="data"><thead><tr><th>Commodity</th><th>Rev. share</th><th>Δ EBITDA / 10%</th><th>% of EBITDA</th></tr></thead><tbody>
           ${d.sensitivity.map((s) => `<tr><td><a href="#/commodity/${s.commodity}">${s.label}</a></td><td>~${pct(s.revenue_share)}</td><td>${money(s.ebitda_change_per_10pct, ccy)}</td><td>${pct(s.ebitda_change_pct)}</td></tr>`).join("")}
-          </tbody></table>` : `<div class="muted small">No commodity mix configured for this company.</div>`}
+          </tbody></table></div>` : `<div class="muted small">No commodity mix configured for this company.</div>`}
         <p class="xs muted" style="margin:10px 0 0">Revenue mix is approximate (configured in <code>src/universe.py</code>); next step is extracting segment revenue from filings.</p>
       </div>
       <div class="card">
         <div class="card-head"><div><h2>12-month price scenarios</h2>
           <p class="muted small">EBITDA if commodity prices move to each forecast scenario (statistical models — see commodity pages).</p></div></div>
-        ${d.scenarios ? `<table class="data"><thead><tr><th>Scenario</th><th>Revenue</th><th>EBITDA</th><th>Implied EV/EBITDA</th></tr></thead><tbody>
+        ${d.scenarios ? `<div class="table-wrap"><table class="data"><thead><tr><th>Scenario</th><th>Revenue</th><th>EBITDA</th><th>Implied EV/EBITDA</th></tr></thead><tbody>
           ${["bear", "base", "bull"].map((k) => `<tr><td>${k[0].toUpperCase() + k.slice(1)}</td><td>${money(d.scenarios[k].revenue, ccy)}</td><td class="${d.scenarios[k].ebitda < 0 ? "neg" : ""}">${money(d.scenarios[k].ebitda, ccy)}</td><td>${mult(d.scenarios[k].ev_to_ebitda)}</td></tr>`).join("")}
           <tr><td class="muted">Current (${d.flows_basis.split(" (")[0]})</td><td>${money(d.flows.revenue, ccy)}</td><td>${money(d.flows.ebitda, ccy)}</td><td>${mult(r.ev_to_ebitda)}</td></tr>
-          </tbody></table>` : `<div class="muted small">Not enough data (needs revenue, EBITDA and a commodity mix).</div>`}
+          </tbody></table></div>` : `<div class="muted small">Not enough data (needs revenue, EBITDA and a commodity mix).</div>`}
         ${d.next_period ? `<hr><div class="small"><b>${term("next_period", "Next-period revenue estimate")}</b> · ${d.next_period.next_period}<br>
           <span class="num" style="font-size:var(--text-lg);font-weight:650">${money(d.next_period.estimated_revenue, ccy)}</span>
           <span class="muted">vs ${money(d.next_period.last_revenue, ccy)} in ${d.next_period.last_period} (${pct(d.next_period.price_effect_pct, 1)} price effect)</span></div>` : ""}
@@ -355,8 +355,8 @@ async function renderCompany(ticker) {
 
     <section class="card">
       <details><summary class="small"><b>Data sources (audit trail)</b> — which XBRL concept each metric came from</summary>
-        <table class="data" style="margin-top:12px"><tbody>${Object.entries(d.sources).map(([k, v]) =>
-          `<tr><td>${term(k)}</td><td style="text-align:left" class="xs muted">${v.length ? v.map(esc).join(", ") : "not filed"}</td></tr>`).join("")}</tbody></table>
+        <div class="table-wrap"><table class="data" style="margin-top:12px"><tbody>${Object.entries(d.sources).map(([k, v]) =>
+          `<tr><td>${term(k)}</td><td style="text-align:left;white-space:normal" class="xs muted">${v.length ? v.map(esc).join(", ") : "not filed"}</td></tr>`).join("")}</tbody></table></div>
         <p class="xs muted">Flows basis: ${esc(d.flows_basis)} · Balance sheet: ${esc(d.balance_basis)} · CIK ${d.cik} · FX ${ccy}→USD ${num(d.fx_to_usd, 4)}${d.market.adr_ratio > 1 ? ` · ADR ratio ${d.market.adr_ratio}` : ""}</p>
       </details>
     </section>`;
@@ -491,12 +491,12 @@ async function renderCommodity(key) {
       <div class="card">
         <div class="card-head"><div><h2>Backtest</h2>
           <p class="muted small">Rolling forecasts over the past ~5 years. Lower ${term("mape", "MAPE")} is better; ${term("hit_rate", "hit rate")} &gt; 50% beats a coin flip.</p></div></div>
-        <table class="data"><thead><tr><th>Model</th><th>3m MAPE</th><th>6m MAPE</th><th>12m MAPE</th><th>12m hit rate</th></tr></thead><tbody>
+        <div class="table-wrap"><table class="data"><thead><tr><th>Model</th><th>3m MAPE</th><th>6m MAPE</th><th>12m MAPE</th><th>12m hit rate</th></tr></thead><tbody>
           ${["random_walk", "arima", "mean_reversion"].map((m) => {
             const best = (h) => Math.min(...["random_walk", "arima", "mean_reversion"].map((x) => bt[x][h].mape ?? 9));
             return `<tr><td>${term(m, mm[m].label)}</td>${["3", "6", "12"].map((h) => `<td style="${bt[m][h].mape === best(h) ? "font-weight:700" : ""}">${pct(bt[m][h].mape, 1)}</td>`).join("")}<td>${bt[m]["12"].direction_hit_rate === null ? "—" : pct(bt[m]["12"].direction_hit_rate)}</td></tr>`;
           }).join("")}
-        </tbody></table>
+        </tbody></table></div>
         <p class="xs muted" style="margin:10px 0 0">Bold = best at that horizon. If nothing beats the random walk by much, that's the honest answer: commodity prices are hard to forecast. ${d.anchors ? "Note: the mean-reversion backtest uses today's incentive-price estimate, which flatters it slightly (look-ahead)." : ""}</p>
       </div>
       <div class="card">
