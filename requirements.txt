@@ -19,3 +19,4 @@ numpy==2.5.3
 pandas==3.0.5
 scipy==1.18.1
 statsmodels==0.15.0
+httpx==0.29.0

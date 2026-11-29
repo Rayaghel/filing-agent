@@ -2,25 +2,58 @@
 
 Run:  uvicorn src.api:app --reload --port 8000   then open http://localhost:8000
 """
+import base64
+import hmac
 import json
-import threading
+import os
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
-from src import glossary, llm, pipeline
+from src import glossary, llm, scheduler
 from src.config import PROCESSED_DIR, ROOT
 from src.universe import COMMODITIES
 
 app = FastAPI(title="Filing Agent", version="0.1")
 WEB = ROOT / "web"
-_refresh_lock = threading.Lock()
-_refresh_state = {"running": False, "last_error": None}
+APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
+OPEN_PATHS = {"/healthz"}
+
+
+@app.middleware("http")
+async def password_gate(request: Request, call_next):
+    """HTTP Basic auth when APP_PASSWORD is set (any username). Protects the LLM budget."""
+    if APP_PASSWORD and request.url.path not in OPEN_PATHS:
+        header = request.headers.get("authorization", "")
+        ok = False
+        if header.lower().startswith("basic "):
+            try:
+                _, _, pw = base64.b64decode(header[6:]).decode().partition(":")
+                ok = hmac.compare_digest(pw, APP_PASSWORD)
+            except Exception:
+                ok = False
+        if not ok:
+            return PlainTextResponse("Password required", status_code=401,
+                                     headers={"WWW-Authenticate": 'Basic realm="Filing Agent"'})
+    return await call_next(request)
+
+
+@app.on_event("startup")
+def _start_jobs():
+    if os.environ.get("ENABLE_SCHEDULER") == "1":
+        scheduler.start()
+
+
+@app.get("/healthz")
+def healthz():
+    return {"ok": True}
 
 
 def _read(path):
     if not path.exists():
+        if scheduler.state.get("running"):
+            raise HTTPException(503, "Data is being prepared (first start takes a few minutes). Refresh shortly.")
         raise HTTPException(404, "Not found — run `python -m src.pipeline` first")
     return json.loads(path.read_text())
 
@@ -73,7 +106,11 @@ def get_glossary():
 
 @app.get("/api/status")
 def status():
-    return {"llm_configured": llm.is_configured(), "refresh": _refresh_state}
+    return {"llm_configured": llm.is_configured(),
+            "refresh": {"running": bool(scheduler.state.get("running")), "job": scheduler.state.get("running"),
+                        "last_error": scheduler.state.get("last_error"),
+                        "last_pipeline": scheduler.state.get("last_pipeline"),
+                        "last_backtest": scheduler.state.get("last_backtest")}}
 
 
 @app.post("/api/company/{ticker}/analyze")
@@ -108,21 +145,8 @@ def company_chat(ticker: str, body: dict):
 
 @app.post("/api/refresh")
 def refresh():
-    if _refresh_state["running"]:
-        return {"started": False, "reason": "already running"}
-
-    def job():
-        with _refresh_lock:
-            _refresh_state["running"] = True
-            try:
-                pipeline.run()
-                _refresh_state["last_error"] = None
-            except Exception as e:  # pragma: no cover
-                _refresh_state["last_error"] = str(e)
-            finally:
-                _refresh_state["running"] = False
-
-    threading.Thread(target=job, daemon=True).start()
+    if not scheduler.trigger_refresh():
+        return {"started": False, "reason": "a job is already running"}
     return {"started": True}
 
 

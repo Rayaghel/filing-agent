@@ -1,0 +1,35 @@
+# Render Blueprint: one web service with a persistent disk for data and caches.
+# Secrets (DEEPSEEK_API_KEY, SEC_USER_AGENT, APP_PASSWORD) are set in the Render
+# dashboard (sync: false), never in this file.
+services:
+  - type: web
+    name: filing-agent
+    runtime: python
+    plan: starter            # always on (free plans sleep and have no disk)
+    region: oregon
+    branch: claude/financial-report-analysis-agent-a5ppew
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn src.api:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /healthz
+    autoDeploy: true
+    disk:
+      name: filing-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.1
+      - key: FILING_AGENT_DATA
+        value: /var/data
+      - key: ENABLE_SCHEDULER
+        value: "1"
+      - key: BACKTEST_WORKERS
+        value: "1"
+      - key: REFRESH_HOUR_UTC
+        value: "11"          # daily refresh after US filings from the previous day
+      - key: DEEPSEEK_API_KEY
+        sync: false
+      - key: SEC_USER_AGENT
+        sync: false          # "Your Name your@email.com" (SEC requires a contact)
+      - key: APP_PASSWORD
+        sync: false          # browser asks for it; any username works

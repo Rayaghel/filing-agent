@@ -13,6 +13,7 @@ Known biases (shown in the UI): the company list is today's list (survivorship),
 and XBRL facts may include later restatements of the same period.
 """
 import json
+import os
 import statistics
 import sys
 import time
@@ -209,8 +210,13 @@ def run(start: str = "2019-01", end: str | None = None):
     ctx = load_context()
     months = _months(start, end)
     print(f"Evaluating {len(months)} months…")
-    with ProcessPoolExecutor(initializer=_init, initargs=(ctx,)) as ex:
-        results = list(ex.map(evaluate_month, months))
+    workers = int(os.environ.get("BACKTEST_WORKERS", "0")) or None
+    if workers == 1:   # small hosting plans: no extra processes, low memory
+        _init(ctx)
+        results = [evaluate_month(m) for m in months]
+    else:
+        with ProcessPoolExecutor(max_workers=workers, initializer=_init, initargs=(ctx,)) as ex:
+            results = list(ex.map(evaluate_month, months))
     summary = summarize(results)
     OUT.write_text(json.dumps({
         "generated": date.today().isoformat(), "start": start, "end": end,

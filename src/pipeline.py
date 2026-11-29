@@ -144,8 +144,21 @@ def build_screener(analyses: list[dict]) -> list[dict]:
     return rows
 
 
+def prune_cache(max_age_days: int = 21):
+    """Delete cached HTTP responses older than max_age_days (keeps the disk small)."""
+    from src.config import CACHE_DIR
+    cutoff = time.time() - max_age_days * 86400
+    for p in CACHE_DIR.glob("*"):
+        try:
+            if p.stat().st_mtime < cutoff:
+                p.unlink()
+        except OSError:
+            pass
+
+
 def run(tickers=None, use_llm=False):
     t0 = time.time()
+    prune_cache()
     print("Refreshing commodities + forecasts…")
     forecasts = refresh_commodities()
     print("Refreshing companies…")
