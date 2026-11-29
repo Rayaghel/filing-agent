@@ -38,3 +38,14 @@ def test_add_and_remove(tmp_path, monkeypatch):
     import pytest
     with pytest.raises(ValueError):
         h.add("FCX", "2026-03-02", -1, 10)
+
+
+def test_scheduler_rebuilds_when_data_version_changes(tmp_path, monkeypatch):
+    import json
+    from src import pipeline, scheduler
+    monkeypatch.setattr(scheduler, "PROCESSED_DIR", tmp_path)
+    assert scheduler._data_outdated()                       # no data yet
+    (tmp_path / "screener.json").write_text(json.dumps({"data_version": pipeline.DATA_VERSION - 1}))
+    assert scheduler._data_outdated()                       # built by older code
+    (tmp_path / "screener.json").write_text(json.dumps({"data_version": pipeline.DATA_VERSION}))
+    assert not scheduler._data_outdated()

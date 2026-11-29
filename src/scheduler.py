@@ -66,9 +66,21 @@ def run_backtest() -> bool:
     return _run("backtest", ["src.backtest"])
 
 
+def _data_outdated() -> bool:
+    """True when there is no data yet, or it was built by an older version of the code."""
+    from src.pipeline import DATA_VERSION
+    path = PROCESSED_DIR / "screener.json"
+    if not path.exists():
+        return True
+    try:
+        return json.loads(path.read_text()).get("data_version") != DATA_VERSION
+    except Exception:
+        return True
+
+
 def _loop():
     _load()
-    if not (PROCESSED_DIR / "screener.json").exists():
+    if _data_outdated():
         run_pipeline()
     if not (PROCESSED_DIR / "backtest.json").exists():
         run_backtest()

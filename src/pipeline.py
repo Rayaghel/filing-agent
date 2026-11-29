@@ -20,6 +20,10 @@ from src.forecast import forecast_commodity
 from src.fundamentals import analyze, score_universe
 from src.universe import COMMODITIES, company_list
 
+# Bump when a code change needs the data rebuilt (new fields the UI relies on).
+# The hosted app rebuilds automatically on start-up when the stored version differs.
+DATA_VERSION = 4   # 4: commodity drivers, scenarios, AI pick
+
 COMPANY_DIR = PROCESSED_DIR / "companies"
 COMMODITY_DIR = PROCESSED_DIR / "commodities"
 
@@ -178,6 +182,7 @@ def run(tickers=None, use_llm=False):
                                QUALITY_COMPONENTS, VALUE_COMPONENTS)
     _write(PROCESSED_DIR / "screener.json", {
         "updated": datetime.now(timezone.utc).isoformat(),
+        "data_version": DATA_VERSION,
         "weights": {k: w for k, (w, _) in QUALITY_COMPONENTS.items()},
         "value_weights": {k: w for k, (w, _) in VALUE_COMPONENTS.items()},
         "rules": {"quality_min": OPPORTUNITY_QUALITY, "value_min": OPPORTUNITY_VALUE,
