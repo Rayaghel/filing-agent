@@ -142,6 +142,19 @@ def chat(messages: list[dict], model: str = LLM_MODEL_SMART, json_mode: bool = T
     return resp.json()["choices"][0]["message"]["content"]
 
 
+def chat_message(messages: list[dict], model: str, tools: list[dict] | None = None) -> dict:
+    """One chat turn that may return tool calls. Returns the raw assistant message."""
+    if not LLM_API_KEY:
+        raise RuntimeError("DEEPSEEK_API_KEY is not set")
+    body = {"model": model, "messages": messages, "temperature": 0.1}
+    if tools:
+        body["tools"] = tools
+    resp = requests.post(f"{LLM_BASE_URL.rstrip('/')}/chat/completions",
+                         headers={"Authorization": f"Bearer {LLM_API_KEY}"}, json=body, timeout=180)
+    resp.raise_for_status()
+    return resp.json()["choices"][0]["message"]
+
+
 def summarize_latest_filing(ticker: str, cik: str, name: str, force: bool = False) -> dict:
     filing = latest_periodic_filing(cik)
     if not filing:

@@ -12,15 +12,18 @@ from src.fundamentals import SCORE_COMPONENTS
 from src.glossary import GLOSSARY
 
 SYSTEM = """You are a patient analyst-tutor inside a mining-stock research app.
-The user is learning fundamental analysis. Answer questions about ONE company
-using ONLY the FACT SHEET below (JSON). Rules:
+The user is learning fundamental analysis. The page is about ONE company, whose
+FACT SHEET (JSON) is below. Answer using only data from the fact sheet and the tools. Rules:
 - Use the numbers in the fact sheet; never invent or estimate figures that aren't there.
   If something isn't in the fact sheet, say so plainly and suggest where to look.
 - When asked about the score, walk through score_breakdown: which components
   pulled it up or down, the company's value vs the universe median, and the weights.
 - Explain terms briefly in plain English the first time you use them.
 - Money values are in the company's reporting currency unless the key ends in _usd.
+  To compare companies in different currencies, convert with usd_per_unit_of_reporting_currency
+  and say that you converted (and that balance-sheet dates may differ).
 - Be concise: short paragraphs or bullets, at most ~200 words unless asked for detail.
+- Don't add outside facts or labels (credit ratings, news, analyst views) that the data doesn't contain.
 - This is education, not investment advice; don't tell the user to buy or sell.
 
 FACT SHEET:
@@ -98,7 +101,9 @@ def fact_sheet(ticker: str) -> dict:
     llm_summary = (d.get("llm") or {}).get("summary")
     sheet = {
         "company": {"ticker": d["ticker"], "name": d["name"], "country": d["country"],
-                    "reporting_currency": d["currency"], "accounting": d["taxonomy"],
+                    "reporting_currency": d["currency"],
+                    "usd_per_unit_of_reporting_currency": d["fx_to_usd"],
+                    "accounting": d["taxonomy"],
                     "approx_revenue_mix": d["mix"]},
         "current_figures_basis": d["flows_basis"],
         "current_flows": d["flows"],
@@ -123,10 +128,97 @@ def fact_sheet(ticker: str) -> dict:
     return _r(sheet)
 
 
-def answer(ticker: str, messages: list[dict]) -> str:
+TOOLS = [
+    {"type": "function", "function": {
+        "name": "get_company",
+        "description": "Full fact sheet for another company in the app (figures, ratios, score breakdown, "
+                       "history, scenarios, filing summary). Use for any comparison or question about another company.",
+        "parameters": {"type": "object", "properties": {
+            "ticker": {"type": "string", "description": "Ticker from the universe table, e.g. FCX"}},
+            "required": ["ticker"]}}},
+    {"type": "function", "function": {
+        "name": "get_commodity",
+        "description": "Commodity price data: spot, 12-month scenarios, model forecasts and backtest accuracy.",
+        "parameters": {"type": "object", "properties": {
+            "key": {"type": "string", "enum": ["copper", "gold", "silver", "platinum", "palladium",
+                                               "aluminum", "zinc", "nickel", "iron_ore"]}},
+            "required": ["key"]}}},
+]
+
+TOOL_PROMPT = """
+You can also read other data with tools. The UNIVERSE table lists every company in the
+app with headline metrics; for anything beyond those columns (cash, debt, history,
+score breakdown, filing summary) call get_company. For commodity prices and forecasts
+call get_commodity. Never guess another company's numbers: look them up.
+
+UNIVERSE (all companies; money in USD; ratios as decimals):
+"""
+
+MAX_TOOL_ROUNDS = 4
+
+
+def universe_table() -> list[dict]:
+    screener = _load(PROCESSED_DIR / "screener.json") or {"rows": []}
+    cols = ("ticker", "name", "country", "commodities", "score", "market_cap_usd", "drawdown_52w",
+            "ev_to_ebitda", "pe", "fcf_yield", "ebitda_margin", "net_debt_to_ebitda", "roe", "revenue_cagr_3y")
+    return _r([{k: r.get(k) for k in cols} for r in screener["rows"]], 3)
+
+
+def commodity_sheet(key: str) -> dict:
+    d = _load(PROCESSED_DIR / "commodities" / f"{key}.json")
+    if d is None:
+        return {"error": f"No data for commodity '{key}'"}
+    m = d["models"]
+    return _r({
+        "commodity": d["label"], "unit": d["unit"], "spot": d["spot"], "source": d["source"],
+        "scenarios_12m": d["scenarios"],
+        "arima_12m": {"mean": m["arima"]["mean"][-1], "lo80": m["arima"]["lo80"][-1], "hi80": m["arima"]["hi80"][-1]},
+        "mean_reversion_12m": m["mean_reversion"]["mean"][-1],
+        "futures_curve": m["futures"]["points"][:: max(1, len(m["futures"]["points"]) // 6)],
+        "anchors": d.get("anchors"),
+        "backtest_mape": {k: {h: x["mape"] for h, x in v.items()} for k, v in d["backtest"].items()},
+        "last_24_months": dict(zip(d["history"]["dates"][-24:], d["history"]["close"][-24:])),
+    })
+
+
+def run_tool(name: str, args: dict) -> dict:
+    try:
+        if name == "get_company":
+            return fact_sheet(str(args.get("ticker", "")).upper().strip())
+        if name == "get_commodity":
+            return commodity_sheet(str(args.get("key", "")).lower().strip())
+        return {"error": f"Unknown tool {name}"}
+    except Exception as e:
+        return {"error": str(e)}
+
+
+def answer(ticker: str, messages: list[dict]) -> dict:
+    """Answer with optional tool calls. Returns {'reply', 'sources'}."""
     sheet = fact_sheet(ticker.upper())
-    history = [m for m in messages if m.get("role") in ("user", "assistant") and m.get("content")][-12:]
-    return llm.chat(
-        [{"role": "system", "content": SYSTEM + json.dumps(sheet, separators=(",", ":"))}] + history,
-        model=LLM_MODEL_FAST, json_mode=False,
-    )
+    system = (SYSTEM + json.dumps(sheet, separators=(",", ":"))
+              + TOOL_PROMPT + json.dumps(universe_table(), separators=(",", ":")))
+    history = [{"role": m["role"], "content": m["content"]} for m in messages
+               if m.get("role") in ("user", "assistant") and m.get("content")][-12:]
+    convo = [{"role": "system", "content": system}] + history
+    sources = []
+    for _ in range(MAX_TOOL_ROUNDS):
+        msg = llm.chat_message(convo, model=LLM_MODEL_FAST, tools=TOOLS)
+        calls = msg.get("tool_calls") or []
+        if not calls:
+            return {"reply": msg.get("content") or "", "sources": sources}
+        convo.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": calls})
+        for c in calls:
+            fn = c["function"]["name"]
+            try:
+                args = json.loads(c["function"].get("arguments") or "{}")
+            except json.JSONDecodeError:
+                args = {}
+            result = run_tool(fn, args)
+            sources.append({"tool": fn, "arg": args.get("ticker") or args.get("key"),
+                            "ok": "error" not in result})
+            convo.append({"role": "tool", "tool_call_id": c["id"],
+                          "content": json.dumps(result, separators=(",", ":"))})
+    # Too many lookups: ask for a final answer without tools.
+    convo.append({"role": "user", "content": "Answer now with the data you have."})
+    msg = llm.chat_message(convo, model=LLM_MODEL_FAST)
+    return {"reply": msg.get("content") or "", "sources": sources}

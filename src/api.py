@@ -93,7 +93,7 @@ def company_chat(ticker: str, body: dict):
     if not messages or messages[-1].get("role") != "user":
         raise HTTPException(400, "Send at least one user message")
     try:
-        return {"reply": chat.answer(ticker, messages)}
+        return chat.answer(ticker, messages)
     except ValueError as e:
         raise HTTPException(404, str(e))
     except Exception as e:

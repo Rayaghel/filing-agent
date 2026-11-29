@@ -333,7 +333,7 @@ async function renderCompany(ticker) {
 
     <section class="card" id="chatCard">
       <div class="card-head"><div><h2>Ask about ${esc(d.ticker)}</h2>
-        <p class="muted small">Answers come only from this company's data on this page: filings, score, peers and the AI filing summary.</p></div>
+        <p class="muted small">Answers use this app's data only: this company's filings and score, plus any other company or commodity it looks up.</p></div>
         <span class="badge">${state.status.static ? "Needs the live server" : "DeepSeek Flash"}</span></div>
       <div class="chat-log" id="chatLog"></div>
       <div class="row" id="chatSuggest" style="margin:8px 0">${[
@@ -551,7 +551,10 @@ function setupChat(d) {
   const log = $("#chatLog"), form = $("#chatForm"), input = $("#chatInput");
   const hist = (chatHistory[d.ticker] = chatHistory[d.ticker] || []);
   const draw = (pending) => {
-    log.innerHTML = hist.map((m) => `<div class="msg ${m.role}">${m.role === "user" ? esc(m.content) : md(m.content)}</div>`).join("")
+    const src = (m) => m.sources && m.sources.length
+      ? `<div class="xs muted" style="margin-top:8px">Looked up: ${m.sources.map((x) => x.tool === "get_company"
+          ? `<a href="#/company/${esc(x.arg)}">${esc(x.arg)}</a>` : `<a href="#/commodity/${esc(x.arg)}">${esc(x.arg)}</a>`).join(", ")}</div>` : "";
+    log.innerHTML = hist.map((m) => `<div class="msg ${m.role}">${m.role === "user" ? esc(m.content) : md(m.content) + src(m)}</div>`).join("")
       + (pending ? `<div class="msg assistant muted">Thinking…</div>` : "");
     log.hidden = !hist.length && !pending;
     log.scrollTop = log.scrollHeight;
@@ -573,7 +576,7 @@ function setupChat(d) {
       const r = await api(`/api/company/${d.ticker}/chat`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages: hist }),
       });
-      hist.push({ role: "assistant", content: r.reply });
+      hist.push({ role: "assistant", content: r.reply, sources: r.sources || [] });
     } catch (e) {
       hist.push({ role: "assistant", content: `Couldn't get an answer: ${e.message}` });
     }
