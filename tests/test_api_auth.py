@@ -29,3 +29,10 @@ def test_password_required_when_set(monkeypatch):
 def test_open_when_no_password(monkeypatch):
     c = _client(monkeypatch, "")
     assert c.get("/api/glossary").status_code == 200
+
+
+def test_api_key_paste_mistakes_are_cleaned():
+    from src.config import _clean_key
+    assert _clean_key(' "sk-abc123"\n') == "sk-abc123"
+    assert _clean_key("Bearer sk-abc123") == "sk-abc123"
+    assert _clean_key("") == ""

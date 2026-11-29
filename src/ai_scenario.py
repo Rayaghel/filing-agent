@@ -137,8 +137,11 @@ def run(key: str, force: bool = False) -> dict:
         headlines="\n".join(f"{h['id']} | {h['date']} | {h['source']} | {h['title']}" for h in heads),
         keys=", ".join(d["driver"] for d in info["drivers"]),
     )
-    raw = llm.chat([{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
-                   model=LLM_MODEL_SMART)
+    try:
+        raw = llm.chat([{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
+                       model=LLM_MODEL_SMART)
+    except llm.LLMError as e:
+        raise RuntimeError(str(e))
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError:

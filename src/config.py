@@ -21,7 +21,13 @@ PROCESSED_DIR = DATA_DIR / "processed"
 SEC_USER_AGENT = os.environ.get("SEC_USER_AGENT", "filing-agent/0.1 admin@filing-agent.local")
 
 # Any OpenAI-compatible chat API works; DeepSeek is the default.
-LLM_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "")
+def _clean_key(v: str) -> str:
+    """Tolerate common paste mistakes: spaces/newlines, quotes, a 'Bearer ' prefix."""
+    v = (v or "").strip().strip('"').strip("'").strip()
+    return v[7:].strip() if v.lower().startswith("bearer ") else v
+
+
+LLM_API_KEY = _clean_key(os.environ.get("DEEPSEEK_API_KEY", ""))
 LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "https://api.deepseek.com")
 LLM_MODEL_FAST = os.environ.get("LLM_MODEL_FAST", "deepseek-flash")  # cheap: chat
 LLM_MODEL_SMART = os.environ.get("LLM_MODEL_SMART", "deepseek-chat")

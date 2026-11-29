@@ -146,16 +146,32 @@ def _extract_relevant(text: str) -> str:
     return text[start:start + MAX_CHARS]
 
 
+class LLMError(RuntimeError):
+    """An LLM call failed for a reason the user can fix or should know about."""
+
+
+def _post(body: dict) -> dict:
+    resp = requests.post(f"{LLM_BASE_URL.rstrip('/')}/chat/completions",
+                         headers={"Authorization": f"Bearer {LLM_API_KEY}"}, json=body, timeout=180)
+    if resp.status_code == 401:
+        raise LLMError("DeepSeek rejected the API key (401). Re-enter DEEPSEEK_API_KEY in Render → "
+                       "filing-agent-9p6e → Environment: paste only the key (starts with 'sk-'), "
+                       "no quotes or spaces, and check it is still active on platform.deepseek.com.")
+    if resp.status_code == 402:
+        raise LLMError("DeepSeek says the account balance is used up (402). Top up at platform.deepseek.com.")
+    if resp.status_code == 429:
+        raise LLMError("DeepSeek is rate-limiting requests (429). Try again in a minute.")
+    resp.raise_for_status()
+    return resp.json()
+
+
 def chat(messages: list[dict], model: str = LLM_MODEL_SMART, json_mode: bool = True) -> str:
     if not LLM_API_KEY:
         raise RuntimeError("DEEPSEEK_API_KEY is not set")
     body = {"model": model, "messages": messages, "temperature": 0.1}
     if json_mode:
         body["response_format"] = {"type": "json_object"}
-    resp = requests.post(f"{LLM_BASE_URL.rstrip('/')}/chat/completions",
-                         headers={"Authorization": f"Bearer {LLM_API_KEY}"}, json=body, timeout=180)
-    resp.raise_for_status()
-    return resp.json()["choices"][0]["message"]["content"]
+    return _post(body)["choices"][0]["message"]["content"]
 
 
 def chat_message(messages: list[dict], model: str, tools: list[dict] | None = None) -> dict:
@@ -165,10 +181,7 @@ def chat_message(messages: list[dict], model: str, tools: list[dict] | None = No
     body = {"model": model, "messages": messages, "temperature": 0.1}
     if tools:
         body["tools"] = tools
-    resp = requests.post(f"{LLM_BASE_URL.rstrip('/')}/chat/completions",
-                         headers={"Authorization": f"Bearer {LLM_API_KEY}"}, json=body, timeout=180)
-    resp.raise_for_status()
-    return resp.json()["choices"][0]["message"]
+    return _post(body)["choices"][0]["message"]
 
 
 def summarize_latest_filing(ticker: str, cik: str, name: str, force: bool = False) -> dict:

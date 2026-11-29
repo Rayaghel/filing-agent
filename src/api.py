@@ -12,13 +12,14 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from src import glossary, llm, scheduler
+from src.llm import LLMError
 from src.config import PROCESSED_DIR, ROOT
 from src.universe import COMMODITIES
 
 app = FastAPI(title="Filing Agent", version="0.1")
 WEB = ROOT / "web"
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
-OPEN_PATHS = {"/healthz"}
+OPEN_PATHS = {"/healthz", "/favicon.ico"}
 
 
 @app.middleware("http")
@@ -43,6 +44,12 @@ async def password_gate(request: Request, call_next):
 def _start_jobs():
     if os.environ.get("ENABLE_SCHEDULER") == "1":
         scheduler.start()
+
+
+@app.get("/favicon.ico")
+def favicon():
+    from fastapi.responses import Response
+    return Response(status_code=204)
 
 
 @app.get("/healthz")
@@ -179,6 +186,8 @@ def analyze_filing(ticker: str, force: bool = False):
         raise HTTPException(400, "LLM not configured — set DEEPSEEK_API_KEY and restart the server")
     try:
         result = llm.summarize_latest_filing(data["ticker"], data["cik"], data["name"], force=force)
+    except LLMError as e:
+        raise HTTPException(400, str(e))
     except Exception as e:
         raise HTTPException(502, f"LLM call failed: {e}")
     data["llm"] = result
@@ -198,6 +207,8 @@ def company_chat(ticker: str, body: dict):
         return chat.answer(ticker, messages)
     except ValueError as e:
         raise HTTPException(404, str(e))
+    except LLMError as e:
+        raise HTTPException(400, str(e))
     except Exception as e:
         raise HTTPException(502, f"Chat failed: {e}")
 
