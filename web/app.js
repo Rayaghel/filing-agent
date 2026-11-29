@@ -841,10 +841,11 @@ function driversCards(d, dp) {
     : `<span class="badge ${Math.abs(v) < 0.005 ? "" : v > 0 ? "good" : "bad"}">${Math.abs(v) < 0.005 ? "≈ 0" : (v > 0 ? "▲ " : "▼ ") + pct(Math.abs(v), 1)}</span>`;
   const sliders = D.drivers.map((x) => {
     const isPct = x.change_kind === "pct";
-    const [min, max, step] = isPct ? [-30, 30, 1] : x.driver === "vix" ? [-15, 30, 1] : [-2, 2, 0.25];
+    const [min, max, step] = isPct ? [-30, 30, 1] : x.driver === "vix" ? [-15, 30, 1] : [-2, 2, 0.05];
     return `<label class="slider"><span>${esc(x.label)} <b id="sv-${x.driver}">0${isPct ? "%" : ""}</b></span>
       <input type="range" id="s-${x.driver}" data-driver="${x.driver}" data-pct="${isPct ? 1 : 0}" min="${min}" max="${max}" step="${step}" value="0"></label>`;
-  }).join("");
+  }).join("") + `<label class="slider"><span>${term("other_factors", "Other factors (supply, tariffs, positioning)")} <b id="sv-other">0%</b></span>
+      <input type="range" id="s-other" data-driver="other" data-pct="1" min="-30" max="30" step="1" value="0"></label>`;
   return `
   <section class="card">
     <div class="card-head"><div><h2>${term("drivers", "What's driving " + d.label.toLowerCase())}</h2>
@@ -870,6 +871,14 @@ function driversCards(d, dp) {
     <div class="card-head"><div><h2>${term("scenario", "Scenario")}: what if the drivers move?</h2>
       <p class="muted small">Set 12-month changes, or pick a preset. The price comes from how ${d.label.toLowerCase()} has actually reacted to 12-month driver moves over the last 10 years, and every exposed company is re-valued with it.
       Sometimes history disagrees with the textbook (for example, gold has not reliably risen with inflation expectations lately); the scenario shows what the data says.</p></div></div>
+    <div class="ai-box" id="aiBox">
+      <div class="row" style="justify-content:space-between">
+        <div><b>Let AI set the scenario from today's news</b>
+          <div class="small muted">DeepSeek reads ~70 recent headlines about ${d.label.toLowerCase()}, the dollar, rates and China, sets each slider with a reason and the headlines behind it, and lists any published price forecasts. The price itself still comes from the model.</div></div>
+        <button class="btn primary" id="aiBtn"${state.status.static ? " disabled" : ""}>✨ AI pick</button>
+      </div>
+      <div id="aiOut"></div>
+    </div>
     <div class="row" id="presetRow" style="margin-bottom:12px">${Object.keys(D.presets).map((p) => `<button class="chip-btn" data-preset="${esc(p)}">${esc(p)}</button>`).join("")}
       <button class="chip-btn" data-preset="">Reset</button></div>
     <div class="grid grid-2">
@@ -923,6 +932,27 @@ function setupDrivers(d, dp) {
     }, 250);
   };
   document.querySelectorAll("[data-driver]").forEach((s) => s.oninput = run);
+  const setSliders = (changes) => document.querySelectorAll("[data-driver]").forEach((s) => {
+    const v = changes[s.dataset.driver] ?? 0;
+    s.value = s.dataset.pct === "1" ? Math.round(v * 100) : v;
+  });
+  const aiRun = async (force) => {
+    const btn = $("#aiBtn");
+    btn.disabled = true; btn.textContent = "Reading the news… (~20s)";
+    try {
+      const r = await api(`/api/ai-scenario/${d.key}${force ? "?force=true" : ""}`, { method: "POST" });
+      setSliders({ ...Object.fromEntries(Object.entries(r.drivers).map(([k, v]) => [k, v.change])), other: r.other.change });
+      run();
+      $("#aiOut").innerHTML = aiPanel(r, D, d, dp);
+      $("#aiOut").querySelector("[data-refresh]")?.addEventListener("click", () => aiRun(true));
+      btn.textContent = "✨ AI pick";
+    } catch (e) {
+      $("#aiOut").innerHTML = `<div class="callout" style="margin-top:8px">${esc(e.message)}</div>`;
+      btn.textContent = "✨ AI pick";
+    }
+    btn.disabled = false;
+  };
+  if (!state.status.static) $("#aiBtn").onclick = () => aiRun(false);
   $("#presetRow").querySelectorAll("[data-preset]").forEach((b) => b.onclick = () => {
     const p = D.presets[b.dataset.preset] || {};
     document.querySelectorAll("[data-driver]").forEach((s) => {
@@ -932,6 +962,37 @@ function setupDrivers(d, dp) {
     run();
   });
   run();
+}
+
+function aiPanel(r, D, d, dp) {
+  const H = Object.fromEntries(r.headlines.map((h) => [h.id, h]));
+  const cites = (ids) => ids.length ? `<div class="cites">${ids.slice(0, 4).map((i) => H[i]
+    ? `<a href="${esc(H[i].link)}" target="_blank" rel="noopener">${esc(H[i].source)} · ${H[i].date}: ${esc(H[i].title)}</a>` : "").join("")}</div>` : "";
+  const fmt = (k, v) => {
+    const x = D.drivers.find((y) => y.driver === k);
+    if (k === "other" || (x && x.change_kind === "pct")) return `${v > 0 ? "+" : ""}${Math.round(v * 100)}%`;
+    return `${v > 0 ? "+" : ""}${v}${k === "vix" ? " pts" : " pp"}`;
+  };
+  const label = Object.fromEntries(D.drivers.map((x) => [x.driver, x.label]));
+  const rows = [...Object.entries(r.drivers), ["other", r.other]];
+  const fc = r.published_forecasts;
+  const avg = fc.length ? fc.reduce((a, x) => a + x.price, 0) / fc.length : null;
+  return `<div class="ai-result">
+    <div class="row" style="justify-content:space-between"><span class="small"><b>AI scenario: ${num(r.price, dp)}</b> (${pct(r.change, 1)} vs spot) ·
+      confidence <b>${esc(r.confidence)}</b></span>
+      <span class="xs muted">${new Date(r.generated).toLocaleString()} · ${r.headlines.length} headlines · <a href="#" data-refresh onclick="return false">re-read latest news</a></span></div>
+    <p class="small" style="margin:8px 0">${esc(r.summary)}</p>
+    <div class="stack small">${rows.map(([k, v]) => `<div class="ai-row"><div class="row" style="justify-content:space-between">
+      <span>${esc(k === "other" ? "Other factors" : label[k] || k)}</span><span class="badge ${v.change === 0 ? "" : "accent"}">${fmt(k, v.change)}</span></div>
+      <div class="xs muted">${esc(v.reason)}</div>${cites(v.headline_ids)}</div>`).join("")}</div>
+    ${fc.length ? `<h3 style="margin-top:12px">Published forecasts found in the news</h3>
+      <div class="table-wrap"><table class="data"><thead><tr><th>Source</th><th>Price</th><th>Horizon</th><th style="text-align:left">Headline</th></tr></thead><tbody>
+      ${fc.map((x) => `<tr><td>${esc(x.source)}</td><td>${num(x.price, dp)}</td><td>${esc(x.horizon)}</td>
+        <td style="text-align:left;white-space:normal;min-width:220px"><a class="xs" href="${esc(H[x.headline_id].link)}" target="_blank" rel="noopener">${esc(H[x.headline_id].title)}</a></td></tr>`).join("")}
+      </tbody></table></div>
+      <p class="xs muted">Average of these: ${num(avg, dp)} (${pct(avg / r.spot - 1, 0)} vs spot). Forecasts use different horizons; treat as a range, not a consensus.</p>` : ""}
+    <p class="xs muted" style="margin-top:8px">The AI only judges direction and size from the headlines; each slider without a cited headline is forced to zero. The sliders above now hold its picks, so you can adjust them.</p>
+  </div>`;
 }
 
 /* ---------------- time travel ---------------- */

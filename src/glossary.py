@@ -84,6 +84,8 @@ GLOSSARY = {
                     "Copper's R² is low: supply news (mine strikes, outages) moves it a lot and isn't in free macro data."),
     "driver_model": ("Driver model", "Forecasts the next 3, 6 and 12 months from information known today (recent driver moves, real rates, momentum, distance from the 10-year average) with a ridge regression. Backtested like the other models.",
                      "It is only used in valuations if it beat 'no change' in its own backtest."),
+    "other_factors": ("Other factors", "A direct price adjustment for things the macro drivers can't see: mine outages, strikes, smelter or inventory squeezes, tariffs, investor positioning.",
+                      "Copper's unexplained moves are often supply news; this slider is where the AI puts it, with headlines as evidence."),
     "scenario": ("Scenario", "A what-if: you choose how the drivers move over 12 months and the historical relationships give the implied price. Not a forecast.", ""),
     # forecasting
     "random_walk": ("Random walk", "Forecast = today's price. Sounds naive but is famously hard to beat for commodity prices.",

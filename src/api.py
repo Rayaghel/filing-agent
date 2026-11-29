@@ -116,8 +116,9 @@ def scenario(body: dict):
         price = float(body["price"])
     elif info.get("attribution"):
         changes = {k: float(v) for k, v in (body.get("changes") or {}).items() if v not in (None, "")}
+        other = changes.pop("other", 0.0)     # supply/other factors: direct % price effect
         att = info["attribution"]
-        price = drivers.scenario_price(spot, att.get("betas_12m") or att["betas"], changes)
+        price = drivers.scenario_price(spot, att.get("betas_12m") or att["betas"], changes) * (1 + other)
     else:
         raise HTTPException(400, "No driver model for this commodity; send a price instead")
     scr = _read(PROCESSED_DIR / "screener.json")
@@ -141,6 +142,20 @@ def scenario(body: dict):
                     "opportunity_scenario": opportunity(r.get("quality"), new["value_score"])})
     out.sort(key=lambda x: -x["share"])
     return {"commodity": key, "spot": spot, "price": price, "change": price / spot - 1, "companies": out}
+
+
+@app.post("/api/ai-scenario/{key}")
+def ai_scenario(key: str, force: bool = False):
+    """Let the LLM set the scenario from today's news (cached per day)."""
+    from src import ai_scenario as ai
+    try:
+        return ai.run(key, force=force)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+    except RuntimeError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(502, f"AI scenario failed: {e}")
 
 
 @app.get("/api/glossary")
