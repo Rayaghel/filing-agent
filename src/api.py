@@ -143,6 +143,36 @@ def company_chat(ticker: str, body: dict):
         raise HTTPException(502, f"Chat failed: {e}")
 
 
+@app.get("/api/holdings")
+def get_holdings():
+    from src import holdings
+    return {"holdings": holdings.evaluate(),
+            "rules": {"sell": ["Opportunity flag lost (Quality or Value below 60)",
+                               f"Value below {holdings.SELL_VALUE_BELOW}"],
+                      "review": ["Latest filing: guidance cut, closure, impairment or financing stress",
+                                 "High leverage or negative free cash flow two years running",
+                                 "New filing since purchase"],
+                      "warning": ["Commodities >40% above long-run prices"]}}
+
+
+@app.post("/api/holdings")
+def add_holding(body: dict):
+    from src import holdings
+    try:
+        return holdings.add(body.get("ticker", ""), body.get("buy_date", ""), float(body.get("price") or 0),
+                            float(body.get("shares") or 0), body.get("note", ""))
+    except (ValueError, TypeError) as e:
+        raise HTTPException(400, f"Invalid holding: {e}")
+
+
+@app.delete("/api/holdings/{item_id}")
+def delete_holding(item_id: str):
+    from src import holdings
+    if not holdings.remove(item_id):
+        raise HTTPException(404, "Holding not found")
+    return {"deleted": item_id}
+
+
 @app.post("/api/refresh")
 def refresh():
     if not scheduler.trigger_refresh():

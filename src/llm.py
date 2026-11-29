@@ -42,6 +42,13 @@ Read the filing text below and return JSON with exactly these keys:
     "guided_full_year": "number: management's guidance for the NEXT or CURRENT full year, same unit (use the midpoint of a range), or null",
     "guided_period": "e.g. '2027'",
     "quote": "short exact quote containing the guidance"
+  }},
+  "thesis_risks": {{
+    "guidance_cut": "true if production/sales guidance was lowered or cost guidance raised vs the prior guidance, else false",
+    "operation_suspended_or_closed": "true if a mine/operation was suspended, closed, or put on care and maintenance, else false",
+    "large_impairment": "true if a material impairment or write-down was recorded, else false",
+    "financing_stress": "true if covenant issues, going-concern doubt, or emergency financing/dilution is described, else false",
+    "evidence": ["short exact quotes supporting any true item"]
   }}
 }}
 Only fill production_guidance numbers if both appear in the text in the same unit; otherwise use null.

@@ -1,7 +1,7 @@
 """Strategy backtest: rebuild the screener at many past dates using only the data
 available then, and measure what each rule's picks returned afterwards.
 
-    python -m src.backtest            # monthly, 2019-01 .. 6 months ago (~5 min)
+    python -m src.backtest            # monthly, 2017-01 .. 6 months ago (~3 min)
 
 Point-in-time rules:
   - financials: only XBRL facts with a filing date on or before the month end
@@ -202,25 +202,93 @@ def summarize(months: list[dict]) -> dict:
     return out
 
 
-def run(start: str = "2019-01", end: str | None = None):
+EXIT_RULES = {
+    "hold": ("Never sell", lambda r, peak, cur: False),
+    "flag_lost": ("Sell when the opportunity flag is lost (Quality or Value < 60)",
+                  lambda r, peak, cur: r is not None and not r["opportunity"]),
+    "value_40": ("Sell when Value < 40", lambda r, peak, cur: r is not None and r["value"] is not None and r["value"] < 40),
+    "value_50": ("Sell when Value < 50", lambda r, peak, cur: r is not None and r["value"] is not None and r["value"] < 50),
+    "quality_40": ("Sell when Quality < 40",
+                   lambda r, peak, cur: r is not None and r["quality"] is not None and r["quality"] < 40),
+    "trail_25": ("Sell after a 25% fall from the peak", lambda r, peak, cur: cur < peak * 0.75),
+}
+
+
+def exit_rule_portfolios(results: list[dict], prices: dict) -> dict:
+    """$1,000 portfolio: buy every flagged company equally, sell by each rule, rebalance monthly.
+
+    Months with no holdings stay in cash (0%). Also returns an all-companies benchmark.
+    """
+    months = [r["month"] for r in results if not r.get("skipped")]
+    rows = {(r["month"], x["ticker"]): x for r in results if not r.get("skipped") for x in r["rows"]}
+
+    def px(t, m):
+        return _at(prices[t], m, "adj")
+
+    def simulate(rule):
+        val, peak_val, worst, pos, cash_months, trades, path = 1000.0, 1000.0, 0.0, {}, 0, 0, []
+        for i, m in enumerate(months[:-1]):
+            for t in list(pos):
+                p = px(t, m)
+                if p is None:
+                    continue
+                pos[t] = max(pos[t], p)
+                if rule(rows.get((m, t)), pos[t], p):
+                    del pos[t]
+                    trades += 1
+            for (mm, t), x in rows.items():
+                if mm == m and x["opportunity"] and t not in pos and px(t, m):
+                    pos[t] = px(t, m)
+            nxt = months[i + 1]
+            rets = [px(t, nxt) / px(t, m) - 1 for t in pos if px(t, nxt) and px(t, m)]
+            if rets:
+                val *= 1 + sum(rets) / len(rets)
+            else:
+                cash_months += 1
+            peak_val = max(peak_val, val)
+            worst = min(worst, val / peak_val - 1)
+            path.append({"month": nxt, "value": round(val, 2)})
+        return {"final": val, "worst_drawdown": worst, "cash_months": cash_months, "sells": trades, "path": path}
+
+    out = {k: {"label": label, **simulate(rule)} for k, (label, rule) in EXIT_RULES.items()}
+    val, peak_val, worst, path = 1000.0, 1000.0, 0.0, []
+    for i, m in enumerate(months[:-1]):
+        nxt = months[i + 1]
+        rets = [px(t, nxt) / px(t, m) - 1 for (mm, t) in rows if mm == m and px(t, nxt) and px(t, m)]
+        val *= 1 + sum(rets) / len(rets)
+        peak_val = max(peak_val, val)
+        worst = min(worst, val / peak_val - 1)
+        path.append({"month": nxt, "value": round(val, 2)})
+    out["all_companies"] = {"label": "Own all companies equally (benchmark)", "final": val,
+                            "worst_drawdown": worst, "cash_months": 0, "sells": 0, "path": path}
+    return {"start": months[0] if months else None, "end": months[-1] if months else None, "rules": out}
+
+
+def run(start: str = "2017-01", end: str | None = None):
     t0 = time.time()
     today = date.today()
     end = end or _add(f"{today.year}-{today.month:02d}", -6)
     print("Loading data…")
     ctx = load_context()
-    months = _months(start, end)
-    print(f"Evaluating {len(months)} months…")
+    today_m = f"{today.year}-{today.month:02d}"
+    # Score every month up to today: forward-return stats use months up to `end`,
+    # the exit-rule portfolios use all of them.
+    all_months = _months(start, today_m)
+    print(f"Evaluating {len(all_months)} months…")
     workers = int(os.environ.get("BACKTEST_WORKERS", "0")) or None
     if workers == 1:   # small hosting plans: no extra processes, low memory
         _init(ctx)
-        results = [evaluate_month(m) for m in months]
+        evaluated = [evaluate_month(m) for m in all_months]
     else:
         with ProcessPoolExecutor(max_workers=workers, initializer=_init, initargs=(ctx,)) as ex:
-            results = list(ex.map(evaluate_month, months))
+            evaluated = list(ex.map(evaluate_month, all_months))
+    results = [r for r in evaluated if r["month"] <= end]
+    recent = [r for r in evaluated if r["month"] > end]
     summary = summarize(results)
+    exits = exit_rule_portfolios(results + recent, ctx["prices"])
     OUT.write_text(json.dumps({
         "generated": date.today().isoformat(), "start": start, "end": end,
-        "horizons": list(HORIZONS), "summary": summary,
+        "horizons": list(HORIZONS), "summary": summary, "exit_rules": exits,
         "months": [{"month": r["month"], "n": r["n"],
                     "new_picks": [x["ticker"] for x in r.get("rows", []) if x["opportunity"]],
                     "legacy_picks": [x["ticker"] for x in r.get("rows", []) if x["legacy_opportunity"]]}
@@ -231,6 +299,8 @@ def run(start: str = "2019-01", end: str | None = None):
             "Production guidance from filings is not used in the backtest.",
             "Returns are dividend-adjusted monthly closes; no trading costs or taxes.",
             "Months overlap (a 12-month return starts every month), so results are not independent.",
+            "Several sell rules were compared on the same data; the best one is likely overstated.",
+            "No trading costs or taxes: rules that trade often look better than they would be.",
         ],
     }, default=str))
     print(f"Done in {time.time() - t0:.0f}s -> {OUT}")

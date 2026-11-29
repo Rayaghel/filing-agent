@@ -73,6 +73,7 @@ def main():
     js = link_safe_routes((ROOT / "web" / "app.js").read_text())
     nav = """<a href="#screener" data-nav="screener">Screener</a>
       <a href="#commodity-copper" data-nav="commodity">Commodities</a>
+      <a href="#holdings" data-nav="holdings">Holdings</a>
       <a href="#backtest" data-nav="backtest">Backtest</a>
       <a href="#learn" data-nav="learn">Learn</a>"""
     html = f"""<title>Filing Agent</title>

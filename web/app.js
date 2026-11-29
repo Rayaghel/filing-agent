@@ -28,6 +28,7 @@ async function staticApi(path) {
   if (p === "/api/glossary") return get("glossary.json");
   if (p === "/api/commodities") return get("commodities.json");
   if (p === "/api/backtest") return get("backtest.json");
+  if (p === "/api/holdings") throw new Error("Holdings need the live server — this snapshot is read-only");
   if (parts[1] === "company") return get(`companies/${parts[2].toUpperCase()}.json`);
   if (parts[1] === "commodity" && parts[3] === "time-travel") {
     const m = new URLSearchParams(q).get("months_back");
@@ -152,6 +153,7 @@ async function route() {
     else if (page === "commodity") await renderCommodity(arg || "copper");
     else if (page === "learn") renderLearn();
     else if (page === "backtest") await renderBacktest();
+    else if (page === "holdings") await renderHoldings();
     else await renderScreener();
   } catch (e) {
     app.innerHTML = `<div class="card empty">Couldn't load this page: ${esc(e.message)}</div>`;
@@ -340,7 +342,7 @@ async function renderCompany(ticker) {
           ${Object.entries(d.mix).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<a class="chip" href="#/commodity/${k}">${k.replace("_", " ")} ~${Math.round(v * 100)}%</a>`).join(" ")}
         </div>
       </div>
-      <div class="row">${srow ? `<span class="small muted">${term("quality", "Quality")}</span> ${scorePill(srow.quality)}
+      <div class="row"><span id="heldBadge"></span>${srow ? `<span class="small muted">${term("quality", "Quality")}</span> ${scorePill(srow.quality)}
         <span class="small muted">${term("value", "Value")}</span> ${scorePill(srow.value)}` : ""}
         ${srow && srow.opportunity ? `<span class="badge watch">● Opportunity watch</span>` : ""}</div>
     </section>
@@ -498,6 +500,13 @@ async function renderCompany(ticker) {
   drawFin();
 
   setupChat(d);
+  if (!state.status.static) api("/api/holdings").then((h) => {
+    const mine = h.holdings.filter((x) => x.ticker === d.ticker);
+    if (mine.length && $("#heldBadge")) {
+      const worst = mine[0], s = STATUS[worst.status];
+      $("#heldBadge").innerHTML = `<a class="badge ${s.cls}" href="#/holdings">${s.icon} You hold this · ${s.label}</a>`;
+    }
+  }).catch(() => {});
 
   if ($("#llmBtn")) $("#llmBtn").onclick = async (e) => {
     const btn = e.target;
@@ -874,6 +883,13 @@ async function renderBacktest() {
       <div class="card"><div class="card-head"><div><h2>Companies flagged each month</h2><p class="muted small">Opportunity rule (Quality ≥ 60 and Value ≥ 60).</p></div></div><div class="chart" id="btPicks"></div></div>
       <div class="card"><div class="card-head"><div><h2>What all companies returned next</h2><p class="muted small">Equal-weight return over the following 12 months.</p></div></div><div class="chart" id="btUni"></div></div>
     </section>
+    ${b.exit_rules ? `<section class="card"><div class="card-head"><div><h2>When to sell</h2>
+      <p class="muted small">$1,000 from ${b.exit_rules.start} to ${b.exit_rules.end}: buy every company the opportunity rule flags (equal amounts),
+      sell by each rule, put the cash into new flags; cash earns nothing while nothing qualifies.</p></div></div>
+      <div class="grid grid-2"><div class="table-wrap"><table class="data"><thead><tr><th>Sell rule</th><th>$1,000 became</th><th>Worst drop</th><th>Sells</th><th>Months in cash</th></tr></thead><tbody>
+        ${Object.entries(b.exit_rules.rules).sort((x, y) => y[1].final - x[1].final).map(([k, r]) => `<tr${k === "all_companies" ? ' class="selected"' : ""}>
+          <td style="white-space:normal;min-width:200px">${esc(r.label)}</td><td>${money(r.final)}</td><td>${pct(r.worst_drawdown)}</td><td>${r.sells}</td><td>${r.cash_months}</td></tr>`).join("")}
+      </tbody></table></div><div class="chart" id="btExits"></div></div></section>` : ""}
     <section class="card"><div class="card-head"><h2>Read this before trusting it</h2></div>
       <ul class="list small">${b.caveats.map((c) => `<li>${esc(c)}</li>`).join("")}
       <li>The rule thresholds were set before running this test and were not tuned to its results.</li></ul></section>`;
@@ -883,6 +899,18 @@ async function renderBacktest() {
     tooltip: { formatter: (p) => `${p[0].axisValue}: ${p[0].value} flagged<br>${esc((b.months[p[0].dataIndex].new_picks || []).join(", "))}` },
     series: [{ type: "bar", name: "Flagged", data: b.months.map((m) => m.new_picks.length), color: series(2), barMaxWidth: 10, itemStyle: { borderRadius: [3, 3, 0, 0] } }],
   });
+  if (b.exit_rules && $("#btExits")) {
+    const show = ["flag_lost", "value_40", "hold", "all_companies"];
+    const R = b.exit_rules.rules, xs = R.hold.path.map((p) => p.month);
+    baseChart($("#btExits"), {
+      tooltip: { valueFormatter: (v) => money(v) },
+      xAxis: { type: "category", data: xs }, yAxis: { type: "value", axisLabel: { formatter: (v) => "$" + (v / 1000).toFixed(0) + "k" } },
+      series: show.map((k, i) => ({ name: R[k].label.replace(" (benchmark)", ""), type: "line", showSymbol: false,
+        data: R[k].path.map((p) => p.value), color: k === "all_companies" ? css("--text-tertiary") : series(i + 1),
+        lineStyle: { width: 2, type: k === "all_companies" ? "dashed" : "solid" } })),
+      legend: { type: "scroll" },
+    });
+  }
   const uni = Object.fromEntries(S.universe.horizons["12"].series.map((x) => [x.month, +(x.ret * 100).toFixed(1)]));
   baseChart($("#btUni"), {
     legend: false, xAxis: { type: "category", data: months }, yAxis: { type: "value", axisLabel: { formatter: "{value}%" } },
@@ -890,6 +918,105 @@ async function renderBacktest() {
     series: [{ type: "bar", name: "Next 12 months", data: months.map((m) => uni[m] ?? null), barMaxWidth: 10,
       itemStyle: { color: (p) => (p.value < 0 ? css("--critical") : series(1)) } }],
   });
+}
+
+/* ======================================================================
+   HOLDINGS
+   ====================================================================== */
+const STATUS = {
+  sell: { cls: "bad", icon: "▼", label: "Sell signal" },
+  review: { cls: "watch", icon: "●", label: "Review" },
+  hold: { cls: "good", icon: "▲", label: "Hold" },
+};
+
+async function renderHoldings() {
+  if (state.status.static) {
+    app.innerHTML = `<div class="card empty">Holdings need the live server. Open the app on Render to track your positions.</div>`;
+    return;
+  }
+  const [h, scr] = await Promise.all([api("/api/holdings"), state.screener ? state.screener : api("/api/screener")]);
+  state.screener = scr;
+  const items = h.holdings;
+  const tot = items.reduce((a, x) => ({ cost: a.cost + x.cost, value: a.value + (x.market_value ?? x.cost) }), { cost: 0, value: 0 });
+  const today = new Date().toISOString().slice(0, 10);
+  app.innerHTML = `
+    <section class="row" style="justify-content:space-between"><div><h1>My holdings</h1>
+      <div class="muted small">Each position is checked against the sell rules every time this page loads; prices are at most an hour old.</div></div></section>
+    ${items.length ? `<section class="grid grid-4">
+      ${stat("Positions", items.length, `${items.filter((x) => x.status === "sell").length} sell · ${items.filter((x) => x.status === "review").length} review`)}
+      ${stat("Cost", dollars(tot.cost), "")}
+      ${stat("Value now", dollars(tot.value), "")}
+      ${stat("Gain", `<span class="${tot.value < tot.cost ? "neg" : ""}">${dollars(tot.value - tot.cost)}</span>`, pct(tot.value / tot.cost - 1, 1))}
+    </section>` : ""}
+    <section class="stack" id="holdList">${items.length ? items.map(holdingCard).join("") : `<div class="card empty">No positions yet. Add one below.</div>`}</section>
+    <section class="card"><div class="card-head"><h2>Add a position</h2></div>
+      <form class="hold-form" id="holdForm">
+        <label>Company<select id="hTicker" required>${scr.rows.slice().sort((a, b) => a.ticker.localeCompare(b.ticker))
+          .map((r) => `<option value="${r.ticker}">${r.ticker} · ${esc(r.name)}</option>`).join("")}</select></label>
+        <label>Bought on<input type="date" id="hDate" required max="${today}" value="${today}"></label>
+        <label>Price per share (USD)<input type="number" id="hPrice" required min="0" step="any" inputmode="decimal"></label>
+        <label>Shares<input type="number" id="hShares" required min="0" step="any" inputmode="decimal"></label>
+        <label class="wide">Note (optional)<input type="text" id="hNote" maxlength="200" placeholder="Why you bought it"></label>
+        <button class="btn primary" id="hAdd">Add position</button>
+      </form>
+      <div class="xs muted" id="hMsg" style="margin-top:8px"></div>
+    </section>
+    <section class="card"><div class="card-head"><div><h2>The rules</h2>
+      <p class="muted small">Sell rules come from the <a href="#/backtest">backtest</a>; review items need your judgement.</p></div></div>
+      <div class="grid grid-3 small">
+        <div><span class="badge bad">▼ Sell signal</span><ul class="list">${h.rules.sell.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>
+        <div><span class="badge watch">● Review</span><ul class="list">${h.rules.review.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>
+        <div><span class="badge">Warning</span><ul class="list">${h.rules.warning.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>
+      </div></section>`;
+  // Prefill price with today's price when a company is chosen.
+  const fill = () => { const r = scr.rows.find((x) => x.ticker === $("#hTicker").value); if (r && !$("#hPrice").value) $("#hPrice").placeholder = r.price ? r.price.toFixed(2) : ""; };
+  $("#hTicker").onchange = () => { $("#hPrice").value = ""; fill(); };
+  fill();
+  $("#holdForm").onsubmit = async (e) => {
+    e.preventDefault();
+    $("#hAdd").disabled = true;
+    try {
+      await api("/api/holdings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
+        ticker: $("#hTicker").value, buy_date: $("#hDate").value, price: +($("#hPrice").value || $("#hPrice").placeholder),
+        shares: +$("#hShares").value, note: $("#hNote").value }) });
+      route();
+    } catch (err) { $("#hMsg").textContent = err.message; $("#hAdd").disabled = false; }
+  };
+  app.querySelectorAll("[data-del]").forEach((b) => b.onclick = async () => {
+    if (b.dataset.confirm !== "1") { b.dataset.confirm = "1"; b.textContent = "Tap again to remove"; return; }
+    await api(`/api/holdings/${b.dataset.del}`, { method: "DELETE" });
+    route();
+  });
+}
+
+/** Exact dollars for portfolio-sized amounts ($1,943), compact only in the millions. */
+function dollars(v) {
+  if (v === null || v === undefined || isNaN(v)) return "—";
+  if (Math.abs(v) >= 1e6) return money(v);
+  return `${v < 0 ? "−" : ""}$${Math.abs(v).toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
+}
+
+function holdingCard(x) {
+  const s = STATUS[x.status];
+  const reasons = [
+    ...x.sell.map((r) => `<li><span class="badge bad">▼ Sell</span> ${esc(r.text)}</li>`),
+    ...x.review.map((r) => `<li><span class="badge watch">● Review</span> ${esc(r.text)}${(r.evidence || []).map((q) => `<div class="quote xs">“${esc(q)}”</div>`).join("")}</li>`),
+    ...x.warnings.map((r) => `<li><span class="badge">Warning</span> ${esc(r.text)}</li>`),
+  ];
+  return `<div class="card">
+    <div class="card-head">
+      <div><h2><a href="#/company/${x.ticker}" style="color:inherit">${esc(x.ticker)}</a> <span class="muted" style="font-weight:500">${esc(x.name)}</span></h2>
+        <p class="muted small">${num(x.shares, x.shares % 1 ? 2 : 0)} shares bought ${x.buy_date} at $${num(x.price)}${x.note ? ` · ${esc(x.note)}` : ""}</p></div>
+      <span class="badge ${s.cls}" style="font-size:var(--text-sm)">${s.icon} ${s.label}</span></div>
+    <div class="row small" style="gap:var(--s-5)">
+      <span>Now <b class="num">$${num(x.current_price)}</b></span>
+      <span>Value <b class="num">${dollars(x.market_value)}</b></span>
+      <span>Gain <b class="num ${x.gain < 0 ? "neg" : ""}">${dollars(x.gain)} (${pct(x.gain_pct, 1)})</b></span>
+      <span>${term("quality", "Quality")} ${scorePill(x.quality)} ${term("value", "Value")} ${scorePill(x.value)}</span>
+    </div>
+    ${reasons.length ? `<ul class="list small" style="margin-top:12px;list-style:none;padding-left:0">${reasons.join("")}</ul>` : `<p class="small muted" style="margin:12px 0 0">No sell or review signals.</p>`}
+    <div style="margin-top:12px"><button class="btn" data-del="${x.id}">Remove</button></div>
+  </div>`;
 }
 
 /* ======================================================================
