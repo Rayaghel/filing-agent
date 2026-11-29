@@ -9,7 +9,35 @@ const app = $("#app");
 const state = { glossary: {}, screener: null, status: {}, charts: [] };
 
 /* ---------------- utilities ---------------- */
+/* Static mode (window.STATIC_DATA_BASE set): read pre-built JSON files instead of the API. */
+const STATIC_BASE = window.STATIC_DATA_BASE;
+const _staticCache = {};
+async function staticApi(path) {
+  const get = async (f) => {
+    if (!_staticCache[f]) {
+      const r = await fetch(STATIC_BASE + f);
+      if (!r.ok) throw new Error("No data for this page in the snapshot");
+      _staticCache[f] = await r.json();
+    }
+    return _staticCache[f];
+  };
+  const [p, q] = path.split("?");
+  const parts = p.split("/").filter(Boolean); // ["api", ...]
+  if (p === "/api/status") return { llm_configured: false, static: true, refresh: { running: false } };
+  if (p === "/api/screener") return get("screener.json");
+  if (p === "/api/glossary") return get("glossary.json");
+  if (p === "/api/commodities") return get("commodities.json");
+  if (parts[1] === "company") return get(`companies/${parts[2].toUpperCase()}.json`);
+  if (parts[1] === "commodity" && parts[3] === "time-travel") {
+    const m = new URLSearchParams(q).get("months_back");
+    return (await get(`time-travel/${parts[2]}.json`))[m];
+  }
+  if (parts[1] === "commodity") return get(`commodities/${parts[2]}.json`);
+  throw new Error("Not available in the snapshot");
+}
+
 const api = async (path, opts) => {
+  if (STATIC_BASE) return staticApi(path);
   const r = await fetch(path, opts);
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
   return r.json();
@@ -111,7 +139,10 @@ const shortMoney = (v) => {
 async function route() {
   disposeCharts();
   tip.classList.remove("show");
-  const [, page, arg] = (location.hash || "#/").slice(1).split("/");
+  // Accepts "#/company/FCX" and the link-safe "#company-FCX" form.
+  const h = (location.hash || "#/").slice(1);
+  const m = h.match(/^(company|commodity)-(.+)$/);
+  const [, page, arg] = m ? ["", m[1], m[2]] : h === "screener" ? ["", ""] : h.split("/");
   document.querySelectorAll("[data-nav]").forEach((a) =>
     a.classList.toggle("active", a.dataset.nav === (page || "screener")));
   try {
@@ -161,7 +192,7 @@ async function renderScreener() {
     <section class="row" style="justify-content:space-between">
       <div><h1>Mining fundamentals screener</h1>
         <div class="muted small">${scr.rows.length} companies · SEC XBRL filings (US, Canada, Australia/UK, South Africa) · updated ${new Date(scr.updated).toLocaleString()}</div></div>
-      <button class="btn" id="refreshBtn">↻ Refresh data</button>
+      ${state.status.static ? `<span class="badge">Snapshot · read-only</span>` : `<button class="btn" id="refreshBtn">↻ Refresh data</button>`}
     </section>
 
     <section class="grid grid-4" id="commStrip">
@@ -211,7 +242,7 @@ async function renderScreener() {
   fillDatalist(scr.rows);
   $("#fComm").onchange = (e) => { screenerFilter.commodity = e.target.value; drawScreenerTable(); };
   $("#fOpp").onchange = (e) => { screenerFilter.onlyOpp = e.target.checked; drawScreenerTable(); };
-  $("#refreshBtn").onclick = async (e) => {
+  if ($("#refreshBtn")) $("#refreshBtn").onclick = async (e) => {
     e.target.disabled = true; e.target.textContent = "Refreshing… (~1 min)";
     await api("/api/refresh", { method: "POST" });
     const poll = setInterval(async () => {
@@ -340,7 +371,7 @@ async function renderCompany(ticker) {
       <div class="card">
         <div class="card-head"><div><h2>Latest filing — AI read</h2>
           <p class="muted small">The LLM only reads and summarises text; it never produces the numbers above.</p></div>
-          <button class="btn primary" id="llmBtn">${d.llm && !d.llm.error ? "Re-analyse" : "Analyse latest filing"}</button></div>
+          ${state.status.static ? "" : `<button class="btn primary" id="llmBtn">${d.llm && !d.llm.error ? "Re-analyse" : "Analyse latest filing"}</button>`}</div>
         <div id="llmBox">${renderLLM(d)}</div>
       </div>
       <div class="card">
@@ -418,7 +449,7 @@ async function renderCompany(ticker) {
   });
   drawFin();
 
-  $("#llmBtn").onclick = async (e) => {
+  if ($("#llmBtn")) $("#llmBtn").onclick = async (e) => {
     const btn = e.target;
     btn.disabled = true; btn.textContent = "Reading filing… (~30–60s)";
     try {

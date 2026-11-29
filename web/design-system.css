@@ -97,7 +97,7 @@ h3 { font-size: var(--text-md); }
 
 /* ---------- Layout ---------- */
 .topbar {
-  position: sticky; top: 0; z-index: 10;
+  position: sticky; top: env(safe-area-inset-top, 0px); z-index: 10;
   display: flex; align-items: center; gap: var(--s-5);
   padding: var(--s-3) var(--s-5);
   background: var(--surface-1); border-bottom: 1px solid var(--border);
@@ -109,7 +109,7 @@ h3 { font-size: var(--text-md); }
 .nav a:hover { background: var(--surface-2); text-decoration: none; color: var(--text-primary); }
 .nav a.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .topbar .spacer { flex: 1; }
-.page { max-width: 1280px; margin: 0 auto; padding: var(--s-5); display: grid; gap: var(--s-5); }
+.page { max-width: 1280px; margin: 0 auto; padding-block: var(--s-5); padding-left: max(var(--s-5), env(safe-area-inset-left, 0px)); padding-right: max(var(--s-5), env(safe-area-inset-right, 0px)); display: grid; gap: var(--s-5); }
 .grid { display: grid; gap: var(--s-4); }
 .grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -119,7 +119,7 @@ h3 { font-size: var(--text-md); }
 @media (max-width: 900px) {
   .grid-2, .grid-3 { grid-template-columns: 1fr; }
   .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .page { padding: var(--s-4); }
+  .page { padding-block: var(--s-4); padding-left: max(var(--s-4), env(safe-area-inset-left, 0px)); padding-right: max(var(--s-4), env(safe-area-inset-right, 0px)); }
   .topbar { padding: var(--s-2) var(--s-4); gap: var(--s-3); flex-wrap: wrap; }
 }
 
