@@ -74,22 +74,56 @@ const scorePill = (s) => s === null || s === undefined ? `<span class="score">â€
   : `<span class="score ${s >= 65 ? "hi" : s < 35 ? "lo" : ""}">${s}</span>`;
 
 /* ---------------- tooltip ---------------- */
+// Mouse: hover shows a tip, moving away hides it. Tap/click: the tip stays open
+// with a close button until you press it, tap elsewhere, scroll or press Esc.
 const tip = $("#tip");
-document.addEventListener("mouseover", (e) => {
-  const t = e.target.closest("[data-term]");
-  if (!t) return;
+let tipPinned = false;
+
+function showTip(t, pinned) {
   const g = state.glossary[t.dataset.term];
   if (!g) return;
-  tip.innerHTML = `<b>${esc(g.term)}</b>${esc(g.definition)}${g.why ? `<div class="why">${esc(g.why)}</div>` : ""}`;
-  const r = t.getBoundingClientRect();
+  tipPinned = pinned;
+  tip.innerHTML = `${pinned ? `<button class="tip-close" type="button" aria-label="Close explanation">Ã—</button>` : ""}
+    <b>${esc(g.term)}</b>${esc(g.definition)}${g.why ? `<div class="why">${esc(g.why)}</div>` : ""}`;
   tip.classList.add("show");
+  tip.classList.toggle("pinned", pinned);
+  const r = t.getBoundingClientRect();
   const w = tip.offsetWidth, h = tip.offsetHeight;
-  let x = Math.min(window.innerWidth - w - 12, Math.max(12, r.left));
+  const x = Math.min(window.innerWidth - w - 12, Math.max(12, r.left));
   let y = r.bottom + 8;
-  if (y + h > window.innerHeight - 8) y = r.top - h - 8;
+  if (y + h > window.innerHeight - 8) y = Math.max(8, r.top - h - 8);
   tip.style.left = x + "px"; tip.style.top = y + "px";
+  if (pinned) tip.querySelector(".tip-close").onclick = (e) => { e.stopPropagation(); hideTip(); };
+}
+
+function hideTip() {
+  tipPinned = false;
+  tip.classList.remove("show", "pinned");
+}
+
+// Hover only for a real mouse; a finger "hover" on phones would never un-hover.
+document.addEventListener("pointerover", (e) => {
+  if (e.pointerType !== "mouse") return;
+  const t = e.target.closest("[data-term]");
+  if (t && !tipPinned) showTip(t, false);
 });
-document.addEventListener("mouseout", (e) => { if (e.target.closest("[data-term]")) tip.classList.remove("show"); });
+document.addEventListener("pointerout", (e) => {
+  if (e.pointerType === "mouse" && e.target.closest("[data-term]") && !tipPinned) hideTip();
+});
+
+// Capture phase so a tap on a term doesn't also trigger the row or link around it.
+document.addEventListener("click", (e) => {
+  const t = e.target.closest("[data-term]");
+  if (t) {
+    e.preventDefault();
+    e.stopPropagation();
+    showTip(t, true);
+  } else if (!e.target.closest("#tip")) {
+    hideTip();
+  }
+}, true);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideTip(); });
+window.addEventListener("scroll", hideTip, { passive: true });
 
 /* ---------------- theme ---------------- */
 $("#themeBtn").onclick = () => {
@@ -140,7 +174,7 @@ const shortMoney = (v) => {
 /* ---------------- router ---------------- */
 async function route() {
   disposeCharts();
-  tip.classList.remove("show");
+  hideTip();
   // Accepts "#/company/FCX" and the link-safe "#company-FCX" form.
   const h = (location.hash || "#/").slice(1);
   const m = h.match(/^(company|commodity)-(.+)$/);

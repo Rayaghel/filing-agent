@@ -246,3 +246,13 @@ hr { border: 0; border-top: 1px solid var(--border); margin: var(--s-4) 0; }
 .hold-form input, .hold-form select { padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border-strong);
   background: var(--surface-1); color: var(--text-primary); font: var(--text-sm) var(--font-sans); min-width: 0; width: 100%; }
 @media (max-width: 900px) { .hold-form { grid-template-columns: 1fr 1fr; } .hold-form label.wide { grid-column: span 2; } }
+
+/* ---------- Pinned explanation (tap) ---------- */
+.tip { max-width: min(340px, calc(100vw - 24px)); }
+.tip.pinned { pointer-events: auto; padding-right: 40px; }
+.tip-close {
+  position: absolute; top: 6px; right: 6px; width: 28px; height: 28px; border: 0; border-radius: 50%;
+  background: var(--surface-2); color: var(--text-secondary); font: 600 18px/1 var(--font-sans); cursor: pointer;
+}
+.tip-close:hover { color: var(--text-primary); }
+.tip-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
