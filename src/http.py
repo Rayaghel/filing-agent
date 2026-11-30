@@ -30,7 +30,7 @@ def get(url: str, *, max_age_hours: float = 12, as_json: bool = True, timeout: i
 
     host = url.split("/")[2]
     is_sec = host.endswith("sec.gov")
-    _throttle(host, 0.12 if is_sec else 0.05)  # SEC limit is 10 req/s
+    _throttle(host, 0.12 if is_sec else 0.6 if host == "news.google.com" else 0.05)  # be polite to SEC / Google
     # SEC and FRED both want clients to identify themselves with a contact.
     ua = SEC_USER_AGENT if (is_sec or "stlouisfed" in host) else BROWSER_UA
     last_err = None

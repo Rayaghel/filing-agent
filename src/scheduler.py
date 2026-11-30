@@ -63,7 +63,10 @@ def run_pipeline() -> bool:
 
 
 def run_backtest() -> bool:
-    return _run("backtest", ["src.backtest"])
+    ok = _run("backtest", ["src.backtest"])
+    if LLM_API_KEY:   # AI-pick replay: cached per date, so only new quarter-ends cost anything
+        _run("ai_backtest", ["src.ai_backtest"])
+    return ok
 
 
 def _data_outdated() -> bool:
@@ -82,7 +85,8 @@ def _loop():
     _load()
     if _data_outdated():
         run_pipeline()
-    if not (PROCESSED_DIR / "backtest.json").exists():
+    if not (PROCESSED_DIR / "backtest.json").exists() or \
+            (LLM_API_KEY and not (PROCESSED_DIR / "ai_backtest.json").exists()):
         run_backtest()
     while True:
         now = datetime.now(timezone.utc)

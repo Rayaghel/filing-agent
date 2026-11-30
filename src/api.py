@@ -151,6 +151,21 @@ def scenario(body: dict):
     return {"commodity": key, "spot": spot, "price": price, "change": price / spot - 1, "companies": out}
 
 
+@app.get("/api/commodity/{key}/scoreboard")
+def commodity_scoreboard(key: str):
+    if key not in COMMODITIES:
+        raise HTTPException(404, "Unknown commodity")
+    from src import scoreboard
+    from src.market import commodity_history
+    h = commodity_history(key)
+    return scoreboard.score(key, {"dates": h["dates"], "close": h["close"]})
+
+
+@app.get("/api/ai-backtest")
+def ai_backtest_results():
+    return _read(PROCESSED_DIR / "ai_backtest.json")
+
+
 @app.post("/api/ai-scenario/{key}")
 def ai_scenario(key: str, force: bool = False):
     """Let the LLM set the scenario from today's news (cached per day)."""

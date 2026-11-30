@@ -30,6 +30,11 @@ large moves when several headlines clearly support them. If the news says nothin
 driver, set 0. Cite headline ids for every non-zero value. Never invent headlines,
 sources or numbers. Output valid JSON only."""
 
+PAST_RULE = """
+IMPORTANT: today is {today}. You must reason ONLY from the headlines provided, as an
+analyst living on {today} would. Do not use anything you know about events after {today};
+if you notice you are recalling later events, ignore them."""
+
 PROMPT = """Commodity: {label} (spot {spot:.4g} {unit}; long-run average {long_run} {unit})
 Today: {today}
 
@@ -124,21 +129,28 @@ def run(key: str, force: bool = False) -> dict:
     info = fc.get("drivers") or {}
     if not info.get("drivers"):
         raise RuntimeError("Driver data not ready yet — refresh data first")
-    spot = fc["spot"]
     heads = news.fetch(key)
     if not heads:
         raise RuntimeError("No news could be fetched right now")
+    result = ai_view(key, info, fc["spot"], fc["label"], fc["unit"],
+                     (fc.get("deck") or {}).get("long_run"), heads, date.today())
+    cache.write_text(json.dumps(result))
+    return result
+
+
+def ai_view(key, info, spot, label, unit, long_run, heads, today: date, past: bool = False) -> dict:
+    """One AI scenario from a set of headlines and the driver data as of `today`."""
     model12 = (info.get("forecast") or {}).get("horizons", {}).get("12")
     model_view = f"{math.exp(model12) - 1:+.0%}" if model12 is not None else "no view"
     prompt = PROMPT.format(
-        label=fc["label"], spot=spot, unit=fc["unit"],
-        long_run=f"{(fc.get('deck') or {}).get('long_run') or 0:.4g}", today=date.today().isoformat(),
+        label=label, spot=spot, unit=unit, long_run=f"{long_run or 0:.4g}", today=today.isoformat(),
         driver_lines=_driver_lines(info), model_view=model_view,
         headlines="\n".join(f"{h['id']} | {h['date']} | {h['source']} | {h['title']}" for h in heads),
         keys=", ".join(d["driver"] for d in info["drivers"]),
     )
+    system = SYSTEM + (PAST_RULE.format(today=today.isoformat()) if past else "")
     try:
-        raw = llm.chat([{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
+        raw = llm.chat([{"role": "system", "content": system}, {"role": "user", "content": prompt}],
                        model=LLM_MODEL_SMART)
     except llm.LLMError as e:
         raise RuntimeError(str(e))
@@ -151,7 +163,7 @@ def run(key: str, force: bool = False) -> dict:
     changes = {k: v["change"] for k, v in result["drivers"].items()}
     macro_price = drivers.scenario_price(spot, betas, changes)
     result.update({
-        "commodity": key, "spot": spot,
+        "commodity": key, "spot": spot, "as_of": today.isoformat(),
         "macro_price": macro_price,
         "price": macro_price * (1 + result["other"]["change"]),
         "generated": datetime.now(timezone.utc).isoformat(),
@@ -159,5 +171,4 @@ def run(key: str, force: bool = False) -> dict:
         "headlines": heads,
     })
     result["change"] = result["price"] / spot - 1
-    cache.write_text(json.dumps(result))
     return result

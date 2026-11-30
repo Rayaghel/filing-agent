@@ -91,6 +91,22 @@ def refresh_company(ticker: str, forecasts: dict, use_llm: bool, market_ctx: dic
         return prev
 
 
+def log_forecasts(forecasts: dict, use_llm: bool) -> None:
+    """Write today's predictions to the forward scoreboard (plus a daily AI pick for copper/gold)."""
+    from src import ai_scenario, scoreboard
+    for key, fc in forecasts.items():
+        ai = None
+        if use_llm and llm.is_configured() and key in ("copper", "gold"):
+            try:
+                ai = ai_scenario.run(key)          # cached per day
+            except Exception as e:
+                print(f"  ai pick {key} FAILED: {e}")
+        try:
+            scoreboard.log(key, fc, ai)
+        except Exception as e:
+            print(f"  scoreboard {key} FAILED: {e}")
+
+
 def market_context() -> dict:
     """Full commodity price histories + CPI (for inflation-adjusted long-run prices)."""
     from src.market import commodity_history, fred_series
@@ -174,6 +190,7 @@ def run(tickers=None, use_llm=False):
         if key in ctx["hist"]:
             fc["deck"] = deck_for(key, ctx["hist"][key], ctx["cpi"], date.today().isoformat()[:7], fc)
             _write(COMMODITY_DIR / f"{key}.json", fc)
+    log_forecasts(forecasts, use_llm)
     with ThreadPoolExecutor(max_workers=4) as ex:
         results = list(ex.map(lambda t: refresh_company(t, forecasts, use_llm, ctx), tickers))
     # screener always covers every company we have on disk

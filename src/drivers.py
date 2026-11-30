@@ -282,10 +282,20 @@ PRESETS = {
 
 # ------------------------------------------------------------------ public
 
-def analyse(key: str) -> dict | None:
+def truncate(panel: dict, as_of: str) -> dict:
+    """The panel as it looked at the end of month `as_of` (no later data)."""
+    n = sum(1 for m in panel["months"] if m <= as_of)
+    return {**panel, "months": panel["months"][:n], "price": panel["price"][:n],
+            "drivers": {k: v[:n] for k, v in panel["drivers"].items()}}
+
+
+def analyse(key: str, as_of: str | None = None) -> dict | None:
+    """Driver analysis today, or as it would have looked at the end of month `as_of`."""
     if key not in COMMODITY_DRIVERS:
         return None
     panel = load_panel(key)
+    if as_of:
+        panel = truncate(panel, as_of)
     att = attribution(panel)
     t = len(panel["months"]) - 1
     fc = forecast_as_of(panel, t)

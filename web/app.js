@@ -793,6 +793,7 @@ async function renderCommodity(key) {
         </div>
       </div>
     </section>
+    ${d.drivers && d.drivers.drivers ? `<section class="card" id="trustCard"><div class="skeleton">Loading forecast track record…</div></section>` : ""}
     ${d.drivers && d.drivers.drivers ? driversCards(d, dp) : `<section class="card"><div class="callout">Driver analysis (dollar, rates, China demand) is available for copper and gold so far.</div></section>`}`;
 
   const histN = 60;
@@ -807,7 +808,8 @@ async function renderCommodity(key) {
     { yAxis: d.anchors.floor, name: "Cost floor", label: { formatter: "Cost floor", color: css("--text-secondary"), position: "insideStartTop" } },
     { yAxis: d.anchors.incentive, name: "Incentive", label: { formatter: "Incentive price", color: css("--text-secondary"), position: "insideStartTop" } },
   ] : [];
-  baseChart($("#fcChart"), {
+  const dmName = mm.drivers && !mm.drivers.use_in_forward ? "Driver model (failed backtest, not used)" : "Driver model";
+  state.fcChart = baseChart($("#fcChart"), {
     tooltip: { valueFormatter: (v) => (v === null || v === undefined ? "—" : num(v, dp)) },
     xAxis: { type: "category", data: x, boundaryGap: false },
     yAxis: { type: "value", scale: true },
@@ -820,14 +822,15 @@ async function renderCommodity(key) {
       { name: "ARIMA", type: "line", data: pad(mm.arima.mean), showSymbol: false, color: series(1), lineStyle: { width: 2 } },
       { name: "Mean reversion", type: "line", data: pad(mm.mean_reversion.mean), showSymbol: false, color: series(2), lineStyle: { width: 2 } },
       { name: "Random walk", type: "line", data: pad(mm.random_walk.mean), showSymbol: false, color: css("--text-tertiary"), lineStyle: { width: 1.5, type: "dashed" } },
-      ...(mm.drivers ? [{ name: "Driver model", type: "line", data: pad(mm.drivers.mean), showSymbol: false, color: series(7), lineStyle: { width: 2 } }] : []),
+      ...(mm.drivers ? [{ name: dmName, type: "line", data: pad(mm.drivers.mean), showSymbol: false, color: series(7),
+        lineStyle: { width: 2, type: mm.drivers.use_in_forward ? "solid" : "dotted", opacity: mm.drivers.use_in_forward ? 1 : 0.6 } }] : []),
       ...(mm.futures.points.length ? [{ name: "Futures", type: "line", data: x.map((m) => fut[m] ?? null), connectNulls: true,
         color: series(3), symbolSize: 8, lineStyle: { width: 2 } }] : []),
     ],
-    legend: { data: ["History", "ARIMA", "Mean reversion", "Random walk", ...(mm.futures.points.length ? ["Futures"] : []), ...(mm.drivers ? ["Driver model"] : [])] },
+    legend: { data: ["History", "ARIMA", "Mean reversion", "Random walk", ...(mm.futures.points.length ? ["Futures"] : []), ...(mm.drivers ? [dmName] : []), "Your scenario"] },
   });
   setupTimeTravel(key, dp);
-  if (d.drivers && d.drivers.drivers) setupDrivers(d, dp);
+  if (d.drivers && d.drivers.drivers) { setupDrivers(d, dp); loadTrust(d, dp); }
 }
 
 /* ---------------- drivers & scenarios ---------------- */
@@ -922,6 +925,7 @@ function setupDrivers(d, dp) {
         const r = await api("/api/scenario", { method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ commodity: d.key, changes }) });
         $("#scPrice").textContent = num(r.price, dp);
+        markScenario(r.price, dp);
         $("#scChange").textContent = `${pct(r.change, 1)} vs spot ${num(r.spot, dp)}`;
         $("#scTable").innerHTML = `<thead><tr><th>Company</th><th>Share</th><th>EBITDA</th><th>Fwd EV/EBITDA</th><th>Value</th></tr></thead><tbody>
           ${r.companies.slice(0, 10).map((x) => `<tr><td><a href="#/company/${x.ticker}">${x.ticker}</a>${x.opportunity_scenario ? ` <span class="badge watch">●</span>` : ""}</td>
@@ -962,6 +966,66 @@ function setupDrivers(d, dp) {
     run();
   });
   run();
+}
+
+/** Show the current scenario's 12-month price as a point on the forecast chart. */
+function markScenario(price, dp) {
+  const c = state.fcChart;
+  if (!c || c.isDisposed?.()) return;
+  const opt = c.getOption(), x = opt.xAxis[0].data, last = x[x.length - 1];
+  const others = opt.series.filter((s) => s.name !== "Your scenario");
+  c.setOption({ series: [...others, { name: "Your scenario", type: "scatter", symbolSize: 14, color: css("--accent"),
+    data: x.map((m) => (m === last ? +price.toFixed(dp > 0 ? 4 : 0) : null)), z: 10 }] }, { replaceMerge: ["series"] });
+}
+
+async function loadTrust(d, dp) {
+  const box = $("#trustCard");
+  if (!box) return;
+  const [bt, sb] = await Promise.all([
+    api("/api/ai-backtest").catch(() => null),
+    state.status.static ? Promise.resolve(null) : api(`/api/commodity/${d.key}/scoreboard`).catch(() => null),
+  ]);
+  const B = bt && bt.commodities && bt.commodities[d.key];
+  const row = (name, s) => s && s.n ? `<tr><td>${name}</td><td>${s.n}</td><td>${pct(s.mape, 1)}</td><td>${s.direction_hit_rate === null || s.direction_hit_rate === undefined ? "—" : pct(s.direction_hit_rate)}</td></tr>` : "";
+  const scoredModels = sb && Object.keys(sb.scores || {}).length;
+  box.innerHTML = `
+    <div class="card-head"><div><h2>How much to trust each forecast</h2>
+      <p class="muted small">The chart's models, the driver model and the AI's news reading can disagree. These two checks show which has actually been right.</p></div></div>
+    <div class="grid grid-2">
+      <div><h3>1. Replaying the past with the news of the day</h3>
+        ${B ? `<p class="small muted" style="margin:4px 0 8px">Every quarter-end since ${B.rows[0]?.as_of.slice(0, 4)}: the AI read the headlines from the 30 days before, set the scenario, and we compared its 12-month price with what happened. Same dates for every row.</p>
+          <div class="table-wrap"><table class="data"><thead><tr><th>Forecast</th><th>Dates</th><th>Avg miss</th><th>Direction right</th></tr></thead><tbody>
+            ${row("AI pick (news)", B.score.ai_pick)}${row("Driver model", B.score.driver_model)}${row("No change", B.score.no_change)}
+          </tbody></table></div>
+          <div class="chart" id="aiBtChart" style="height:240px"></div>
+          <p class="xs muted">${(bt.caveats || []).map(esc).join(" ")}</p>`
+          : `<p class="small muted">The replay hasn't run yet on this server (it runs with the weekly backtest).</p>`}
+      </div>
+      <div><h3>2. Forward scoreboard (no hindsight possible)</h3>
+        ${sb && sb.entries ? `<p class="small muted" style="margin:4px 0 8px">Each day's predictions are saved and checked when the real price arrives. Logging since ${sb.since} (${sb.entries} day${sb.entries > 1 ? "s" : ""}).</p>
+          ${scoredModels ? `<div class="table-wrap"><table class="data"><thead><tr><th>Forecast</th><th>Horizon</th><th>Checked</th><th>Avg miss</th><th>Direction</th></tr></thead><tbody>
+            ${Object.entries(sb.scores).flatMap(([m, by]) => Object.entries(by).map(([h, s]) => `<tr><td>${esc(sb.labels[m] || m)}</td><td>${h}m</td><td>${s.n}</td><td>${pct(s.mape, 1)}</td><td>${s.direction_hit_rate === null ? "—" : pct(s.direction_hit_rate)}</td></tr>`)).join("")}
+            </tbody></table></div>`
+          : `<div class="callout small">First scores appear in ${sb.next_check} (3-month check), then 6 and 12 months. Today's logged predictions:</div>
+            <div class="table-wrap"><table class="data"><thead><tr><th>Forecast</th><th>3m</th><th>6m</th><th>12m</th></tr></thead><tbody>
+            ${Object.entries(sb.latest.predictions).map(([m, p]) => `<tr><td>${esc(sb.labels[m] || m)}</td><td>${num(p[3], dp)}</td><td>${num(p[6], dp)}</td><td>${num(p[12], dp)}</td></tr>`).join("")}
+            </tbody></table></div>`}`
+          : `<p class="small muted">${state.status.static ? "Available on the live server." : "Logging starts with the next data refresh."}</p>`}
+      </div>
+    </div>`;
+  if (B && $("#aiBtChart")) {
+    const xs = B.rows.map((r) => r.as_of.slice(0, 7));
+    const ch = (k) => B.rows.map((r) => (r[k] ? +((r[k] / r.spot - 1) * 100).toFixed(1) : null));
+    baseChart($("#aiBtChart"), {
+      tooltip: { valueFormatter: (v) => (v === null || v === undefined ? "—" : (v > 0 ? "+" : "") + v + "%") },
+      xAxis: { type: "category", data: xs }, yAxis: { type: "value", axisLabel: { formatter: "{value}%" } },
+      series: [
+        { name: "Actual next 12m", type: "bar", data: ch("actual_price"), color: css("--axis"), barMaxWidth: 10 },
+        { name: "AI pick", type: "line", data: ch("ai_price"), color: series(2), lineStyle: { width: 2 }, symbolSize: 6 },
+        { name: "Driver model", type: "line", data: ch("driver_model_price"), color: series(7), lineStyle: { width: 1.5, type: "dotted" }, symbolSize: 4 },
+      ],
+    });
+  }
 }
 
 function aiPanel(r, D, d, dp) {
