@@ -204,6 +204,23 @@ def forecast_commodity(key: str) -> dict:
     }
 
 
+def month_end(month: str):
+    import calendar
+    from datetime import date
+    y, m = int(month[:4]), int(month[5:7])
+    return date(y, m, calendar.monthrange(y, m)[1])
+
+
+def _cached_ai_pick(key: str, as_of_month: str) -> dict | None:
+    """An AI-pick replay for this month-end, if one was already made (never calls the LLM)."""
+    from src.config import PROCESSED_DIR
+    path = PROCESSED_DIR / "ai_backtest_cache" / f"{key}_{month_end(as_of_month).isoformat()}.json"
+    if path.exists():
+        import json
+        return json.loads(path.read_text())
+    return None
+
+
 def time_travel(key: str, months_back: int, horizon: int = HORIZON) -> dict:
     """Re-run the models as if today were `months_back` months ago.
 
@@ -253,6 +270,13 @@ def time_travel(key: str, months_back: int, horizon: int = HORIZON) -> dict:
                                          "mean": [round(x, 4) for x in drivers.path_from_horizons(start_price, fc)][:horizon]}
         except Exception:
             pass
+    ai = _cached_ai_pick(key, as_of)
+    if ai:
+        models["ai_pick"] = {"label": "AI pick (news then)",
+                             "mean": [round(start_price * math.exp(math.log(ai["ai_price"] / start_price) * k / horizon), 4)
+                                      for k in range(1, horizon + 1)],
+                             "summary": ai.get("summary"), "confidence": ai.get("confidence"),
+                             "headlines": ai.get("sample_headlines", []), "n_headlines": ai.get("n_headlines")}
     for m in models.values():
         m["score"] = score(m["mean"])
     inside = [lo <= a <= hi for a, lo, hi in zip(actual, ar_lo, ar_hi)]
@@ -264,6 +288,7 @@ def time_travel(key: str, months_back: int, horizon: int = HORIZON) -> dict:
         "history": {"dates": [d[:7] for d in dates[max(0, cut - 36):cut]],
                     "close": [round(float(math.exp(v)), 4) for v in logp[max(0, cut - 36):cut]]},
         "months": months, "actual": actual, "models": models,
+        "ai_available": key in ("copper", "gold"),
         "arima_band_hit_rate": float(np.mean(inside)) if inside else None,
         "best_model": ranked[0] if ranked else None,
         "caveats": [

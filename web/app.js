@@ -755,8 +755,8 @@ async function renderCommodity(key) {
       <div class="card-head"><div><h2>${term("time_travel", "Time travel")}</h2>
         <p class="muted small">Go back in time: what did each model forecast then, and what actually happened?</p></div>
         <div class="row">
-          <div class="seg" id="ttPresets">${[3, 6, 12, 24, 36].map((m) => `<button data-m="${m}" class="${m === 6 ? "on" : ""}">${m < 12 ? m + "m" : m / 12 + "y"} ago</button>`).join("")}</div>
-          <input type="range" id="ttSlider" min="1" max="60" value="6" style="width:160px" aria-label="Months back">
+          <div class="seg" id="ttPresets">${[6, 12, 24, 36, 60, 84].map((m) => `<button data-m="${m}" class="${m === 6 ? "on" : ""}">${m < 12 ? m + "m" : m / 12 + "y"} ago</button>`).join("")}</div>
+          <input type="range" id="ttSlider" min="1" max="${ttMaxBack()}" value="6" style="width:160px" aria-label="Months back">
           <span class="small num" id="ttLabel" style="min-width:110px"></span>
         </div></div>
       <div class="grid grid-2">
@@ -1060,6 +1060,23 @@ function aiPanel(r, D, d, dp) {
 }
 
 /* ---------------- time travel ---------------- */
+/** Months between the latest month and January 2019 (how far back time travel goes). */
+function ttMaxBack() {
+  const now = new Date();
+  return (now.getFullYear() - 2019) * 12 + now.getMonth();
+}
+
+function ttAiBlock(t) {
+  const a = t.models.ai_pick;
+  if (a) return `<div class="callout" style="margin-top:10px"><b>What the news said in ${t.as_of}</b> (AI, confidence ${esc(a.confidence || "—")}, ${a.n_headlines} headlines):
+    ${esc(a.summary || "")}
+    ${(a.headlines || []).length ? `<div class="cites" style="margin-top:6px">${a.headlines.slice(0, 4).map((h) => `<span>${esc(h.source)} · ${h.date}: ${esc(h.title)}</span>`).join("")}</div>` : ""}
+    <div class="xs muted" style="margin-top:6px">The AI may partly remember what happened after this date; the forward scoreboard is the test without hindsight.</div></div>`;
+  if (t.ai_available && !state.status.static)
+    return `<div style="margin-top:10px"><button class="btn" id="ttAiBtn">✨ What did the news say in ${t.as_of}? (AI)</button></div>`;
+  return "";
+}
+
 let ttTimer = null, ttChart = null;
 function setupTimeTravel(key, dp) {
   const slider = $("#ttSlider");
@@ -1103,11 +1120,12 @@ async function drawTimeTravel(key, monthsBack, dp) {
       { name: "Mean reversion", type: "line", data: pad(m.mean_reversion.mean), showSymbol: false, color: series(2), lineStyle: { width: 2 } },
       { name: "Random walk", type: "line", data: pad(m.random_walk.mean), showSymbol: false, color: css("--text-tertiary"), lineStyle: { width: 1.5, type: "dashed" } },
       ...(m.drivers ? [{ name: "Driver model", type: "line", data: pad(m.drivers.mean), showSymbol: false, color: series(3), lineStyle: { width: 2 } }] : []),
+      ...(m.ai_pick ? [{ name: "AI pick (news then)", type: "line", data: pad(m.ai_pick.mean), showSymbol: false, color: series(2), lineStyle: { width: 2.5, type: "dashed" } }] : []),
     ],
-    legend: { data: ["Known then", "What happened", "ARIMA", "Mean reversion", "Random walk", ...(m.drivers ? ["Driver model"] : [])] },
+    legend: { type: "scroll", data: ["Known then", "What happened", "ARIMA", "Mean reversion", "Random walk", ...(m.drivers ? ["Driver model"] : []), ...(m.ai_pick ? ["AI pick (news then)"] : [])] },
   });
   const realised = t.actual.length;
-  const order = ["random_walk", "arima", "mean_reversion", ...(m.drivers ? ["drivers"] : [])];
+  const order = ["random_walk", "arima", "mean_reversion", ...(m.drivers ? ["drivers"] : []), ...(m.ai_pick ? ["ai_pick"] : [])];
   const dir = (s) => s.direction_correct === null ? "—" : s.direction_correct ? `<span class="badge good">▲ right</span>` : `<span class="badge bad">▼ wrong</span>`;
   $("#ttResults").innerHTML = `
     <div class="grid grid-2" style="margin-bottom:12px">
@@ -1121,7 +1139,16 @@ async function drawTimeTravel(key, monthsBack, dp) {
     </tbody></table></div>
     <p class="small" style="margin:12px 0 4px">Actual price stayed inside the ARIMA 80% band in <b>${pct(t.arima_band_hit_rate)}</b> of months.</p>
     <ul class="list xs muted">${t.caveats.map((c) => `<li>${esc(c)}</li>`).join("")}
-      <li>The latest month is month-to-date. One date can be lucky — slide around, and check the backtest table for the average.</li></ul>`;
+      <li>The latest month is month-to-date. One date can be lucky — slide around, and check the backtest table for the average.</li></ul>
+    ${ttAiBlock(t)}`;
+  const aiBtn = $("#ttAiBtn");
+  if (aiBtn) aiBtn.onclick = async () => {
+    aiBtn.disabled = true; aiBtn.textContent = "Reading the news from then… (~30s)";
+    try {
+      await api(`/api/commodity/${key}/time-travel/ai?months_back=${monthsBack}`, { method: "POST" });
+      drawTimeTravel(key, monthsBack, dp);
+    } catch (e) { aiBtn.textContent = e.message; }
+  };
 }
 
 /* ======================================================================

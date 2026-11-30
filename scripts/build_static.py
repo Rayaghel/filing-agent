@@ -7,6 +7,7 @@ The snapshot uses the same UI (web/app.js) in static mode: it reads JSON files
 instead of the API. Time travel is pre-computed for 1-60 months back.
 """
 import json
+from datetime import date
 import re
 import shutil
 import sys
@@ -22,7 +23,7 @@ from src.universe import COMMODITIES  # noqa: E402
 
 OUT = ROOT / "data" / "static_site"
 ECHARTS = "https://cdnjs.cloudflare.com/ajax/libs/echarts/5.5.1/echarts.min.js"
-MAX_MONTHS = 60
+MAX_MONTHS = (date.today().year - 2019) * 12 + date.today().month - 1   # back to Jan 2019
 
 
 def _tt(key):

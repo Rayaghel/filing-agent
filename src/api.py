@@ -180,6 +180,28 @@ def ai_scenario(key: str, force: bool = False):
         raise HTTPException(502, f"AI scenario failed: {e}")
 
 
+@app.post("/api/commodity/{key}/time-travel/ai")
+def time_travel_ai(key: str, months_back: int):
+    """Ask the AI what the news said at that past month-end (one LLM call, then cached)."""
+    from src import ai_backtest
+    from src.forecast import month_end, time_travel
+    from src.market import commodity_history, fred_series
+    if key not in ("copper", "gold"):
+        raise HTTPException(404, "AI replay is available for copper and gold")
+    if not llm.is_configured():
+        raise HTTPException(400, "LLM not configured — set DEEPSEEK_API_KEY")
+    as_of = time_travel(key, months_back)["as_of"]
+    h = commodity_history(key)
+    hist = {"dates": h["dates"], "close": h["close"], "label": h["label"], "unit": h["unit"]}
+    try:
+        rec = ai_backtest.one(key, month_end(as_of), hist, fred_series("CPIAUCSL"))
+    except (LLMError, RuntimeError) as e:
+        raise HTTPException(400, str(e))
+    if not rec:
+        raise HTTPException(400, "Not enough news or data for that month")
+    return time_travel(key, months_back)
+
+
 @app.get("/api/glossary")
 def get_glossary():
     return glossary.as_dict()
