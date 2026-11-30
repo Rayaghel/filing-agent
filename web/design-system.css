@@ -272,3 +272,8 @@ hr { border: 0; border-top: 1px solid var(--border); margin: var(--s-4) 0; }
 .cites { display: grid; gap: 2px; margin-top: 4px; }
 .cites a { font-size: var(--text-xs); color: var(--text-secondary); text-decoration: underline; text-decoration-color: var(--border-strong); }
 .cites a:hover { color: var(--accent); }
+
+/* ---------- Reports & operations timeline ---------- */
+.tl-list { display: grid; gap: var(--s-2); max-height: 560px; overflow-y: auto; }
+.tl-item { padding: var(--s-2) var(--s-3); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-1); min-width: 0; }
+mark { background: var(--warning-soft); color: inherit; border-radius: 2px; padding: 0 1px; }

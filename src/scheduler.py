@@ -21,7 +21,8 @@ from src.config import DATA_DIR, LLM_API_KEY, PROCESSED_DIR
 STATE_FILE = DATA_DIR / "scheduler.json"
 REFRESH_HOUR_UTC = int(os.environ.get("REFRESH_HOUR_UTC", "11"))
 _lock = threading.Lock()
-state = {"running": None, "last_error": None, "last_pipeline": None, "last_backtest": None}
+state = {"running": None, "last_error": None, "last_pipeline": None, "last_backtest": None,
+         "last_documents": None}
 
 
 def _load():
@@ -62,6 +63,11 @@ def run_pipeline() -> bool:
     return _run("pipeline", ["src.pipeline"] + (["--llm"] if LLM_API_KEY else []))
 
 
+def run_documents() -> bool:
+    """Fetch new filings and extract their operations events (incremental)."""
+    return _run("documents", ["src.documents"])
+
+
 def run_backtest() -> bool:
     ok = _run("backtest", ["src.backtest"])
     if LLM_API_KEY:   # AI-pick replay: cached per date, so only new quarter-ends cost anything
@@ -85,6 +91,8 @@ def _loop():
     _load()
     if _data_outdated():
         run_pipeline()
+    if not (state.get("last_documents") or ""):
+        run_documents()
     if not (PROCESSED_DIR / "backtest.json").exists() or \
             (LLM_API_KEY and not (PROCESSED_DIR / "ai_backtest.json").exists()):
         run_backtest()
@@ -93,6 +101,7 @@ def _loop():
         today = now.date().isoformat()
         if now.hour >= REFRESH_HOUR_UTC and (state.get("last_pipeline") or "")[:10] != today:
             run_pipeline()
+            run_documents()
             if now.weekday() == 6 and (state.get("last_backtest") or "")[:10] != today:
                 run_backtest()
         time.sleep(600)

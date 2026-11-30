@@ -394,6 +394,8 @@ async function renderCompany(ticker) {
 
     ${d.flags.length ? `<section class="row">${d.flags.map(flagBadge).join("")}</section>` : ""}
 
+    <section class="card" id="reportsCard"><div class="skeleton">Loading reports…</div></section>
+
     ${valuationCard(d, ccy)}
 
     <section class="card" id="chatCard">
@@ -406,6 +408,7 @@ async function renderCompany(ticker) {
         "What are the biggest risks?",
         "Is it cheap compared with peers?",
         `How exposed is it to ${Object.keys(d.mix)[0] ? Object.keys(d.mix).sort((a, b) => d.mix[b] - d.mix[a])[0].replace("_", " ") : "commodity"} prices?`,
+        "Any operational problems or repairs coming up?",
         "What did the latest filing say?",
       ].map((q) => `<button class="chip-btn" data-q="${esc(q)}">${esc(q)}</button>`).join("")}</div>
       <form class="chat-form" id="chatForm">
@@ -534,6 +537,7 @@ async function renderCompany(ticker) {
   drawFin();
 
   setupChat(d);
+  loadReports(d);
   if (!state.status.static) api("/api/holdings").then((h) => {
     const mine = h.holdings.filter((x) => x.ticker === d.ticker);
     if (mine.length && $("#heldBadge")) {
@@ -619,6 +623,76 @@ function drawHistEv(d) {
   });
 }
 
+/* ---------------- reports & operations timeline ---------------- */
+const TIMING = { upcoming: ["accent", "Upcoming"], ongoing: ["watch", "Ongoing"], past: ["", "Past"] };
+const ETYPE = { weather: "Weather", maintenance: "Maintenance / repairs", outage: "Outage", labour: "Labour",
+  accident: "Accident", permit: "Permit", expansion: "Expansion / ramp-up", closure: "Closure", grade: "Grade / recovery",
+  power_water: "Power / water", other: "Other" };
+
+async function loadReports(d) {
+  const box = $("#reportsCard");
+  if (!box) return;
+  if (state.status.static) { box.innerHTML = `<div class="muted small">Reports need the live server.</div>`; return; }
+  let r;
+  try { r = await api(`/api/company/${d.ticker}/documents`); } catch (e) { box.innerHTML = `<div class="muted small">${esc(e.message)}</div>`; return; }
+  const docs = r.documents, tl = r.timeline;
+  let filter = "upcoming_ongoing";
+  const types = [...new Set(tl.map((e) => e.type))];
+  const draw = () => {
+    const shown = tl.filter((e) => filter === "all" ? true : filter === "upcoming_ongoing" ? e.timing !== "past" : e.type === filter);
+    $("#tlList").innerHTML = shown.length ? shown.slice(0, 40).map((e) => `<div class="tl-item">
+      <div class="row" style="justify-content:space-between;gap:8px">
+        <span class="row" style="gap:6px"><span class="badge ${TIMING[e.timing][0]}">${TIMING[e.timing][1]}</span>
+          <span class="chip">${esc(ETYPE[e.type] || e.type)}</span>${e.site ? `<span class="xs muted">${esc(e.site)}</span>` : ""}</span>
+        <a class="xs" href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.form)} · ${e.filed}</a></div>
+      <div class="small" style="margin-top:4px"><b>${esc(e.event)}</b>${e.when ? ` <span class="muted">(${esc(e.when)})</span>` : ""}</div>
+      ${e.impact ? `<div class="xs muted">Impact: ${esc(e.impact)}</div>` : ""}
+      ${e.quote ? `<div class="quote xs" style="margin-top:4px">“${esc(e.quote)}”${e.quote_verified ? "" : ` <span class="badge bad">not found verbatim</span>`}</div>` : ""}
+    </div>`).join("") : `<div class="muted small">No events in this view.</div>`;
+  };
+  box.innerHTML = `
+    <div class="card-head"><div><h2>Reports &amp; operations</h2>
+      <p class="muted small">${docs.length} filings from the last 12 months are stored and read once by DeepSeek. Every event below quotes the filing it came from.</p></div></div>
+    ${docs.length ? `<div class="grid grid-2">
+      <div>
+        <div class="row" style="justify-content:space-between;margin-bottom:8px"><h3>Operations timeline</h3>
+          <select id="tlFilter"><option value="upcoming_ongoing">Upcoming &amp; ongoing</option><option value="all">All events</option>
+            ${types.map((t) => `<option value="${esc(t)}">${esc(ETYPE[t] || t)}</option>`).join("")}</select></div>
+        <div id="tlList" class="tl-list"></div>
+      </div>
+      <div>
+        <h3>Search the reports</h3>
+        <form class="chat-form" id="docSearch" style="margin:8px 0"><input class="search" id="docQ" placeholder="e.g. snow, mill maintenance, guidance, strike" aria-label="Search the reports">
+          <button class="btn">Search</button></form>
+        <div id="docResults" class="stack small"></div>
+        <h3 style="margin-top:16px">Stored filings</h3>
+        <div class="stack small">${docs.map((m) => `<div class="row" style="justify-content:space-between;gap:8px">
+          <span><span class="chip">${esc(m.form)}</span> ${m.filed} <span class="muted">${esc(m.title.slice(0, 70))}</span></span>
+          <span class="xs muted">${m.digested ? (m.n_events ?? 0) + " events" : "not read yet"} · <a href="${esc(m.url)}" target="_blank" rel="noopener">SEC ↗</a></span></div>`).join("")}</div>
+        <p class="xs muted" style="margin-top:8px">Ask the chat below anything about these reports; it searches them and cites the filing.</p>
+      </div></div>`
+      : `<div class="callout small">The report library for ${esc(d.ticker)} hasn't been built yet. It loads in the background after updates and then refreshes daily.</div>`}`;
+  if (!docs.length) return;
+  $("#tlFilter").onchange = (e) => { filter = e.target.value; draw(); };
+  if (!tl.some((e) => e.timing !== "past")) { filter = "all"; $("#tlFilter").value = "all"; }
+  draw();
+  $("#docSearch").onsubmit = async (e) => {
+    e.preventDefault();
+    const q = $("#docQ").value.trim();
+    if (!q) return;
+    $("#docResults").innerHTML = `<span class="muted">Searching…</span>`;
+    const res = await api(`/api/company/${d.ticker}/search?q=${encodeURIComponent(q)}&k=6`);
+    const words = q.toLowerCase().split(/\W+/).filter((w) => w.length > 2);
+    // whole words (plus simple plurals/tenses) only, so "mill" doesn't light up "million"
+    const hl = (t) => words.reduce((acc, w) => acc.replace(new RegExp(`\\b(${w}(?:s|es|ed|ing)?)\\b`, "gi"), "<mark>$1</mark>"), esc(t));
+    $("#docResults").innerHTML = res.results.length ? res.results.map((x) => `<div class="tl-item">
+      <div class="row" style="justify-content:space-between"><span class="xs muted">${esc(x.heading || x.title).slice(0, 80)}</span>
+        <a class="xs" href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.form)} · ${x.filed}</a></div>
+      <div class="xs">${hl(x.text.slice(0, 520))}${x.text.length > 520 ? "…" : ""}</div></div>`).join("")
+      : `<span class="muted">No passages found.</span>`;
+  };
+}
+
 function stat(label, value, sub) {
   return `<div class="stat"><div class="stat-label">${label}</div><div class="stat-value num">${value}</div>${sub ? `<div class="stat-sub">${sub}</div>` : ""}</div>`;
 }
@@ -687,7 +761,9 @@ function setupChat(d) {
   const draw = (pending) => {
     const src = (m) => m.sources && m.sources.length
       ? `<div class="xs muted" style="margin-top:8px">Looked up: ${m.sources.map((x) => x.tool === "get_company"
-          ? `<a href="#/company/${esc(x.arg)}">${esc(x.arg)}</a>` : `<a href="#/commodity/${esc(x.arg)}">${esc(x.arg)}</a>`).join(", ")}</div>` : "";
+          ? `<a href="#/company/${esc(x.arg)}">${esc(x.arg)}</a>`
+          : x.tool === "search_filings" ? `searched reports for “${esc(x.arg)}”`
+          : `<a href="#/commodity/${esc(x.arg)}">${esc(x.arg)}</a>`).join(", ")}</div>` : "";
     log.innerHTML = hist.map((m) => `<div class="msg ${m.role}">${m.role === "user" ? esc(m.content) : md(m.content) + src(m)}</div>`).join("")
       + (pending ? `<div class="msg assistant muted">Thinking…</div>` : "");
     log.hidden = !hist.length && !pending;

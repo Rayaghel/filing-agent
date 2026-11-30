@@ -232,6 +232,19 @@ def analyze_filing(ticker: str, force: bool = False):
     return result
 
 
+@app.get("/api/company/{ticker}/documents")
+def company_documents(ticker: str):
+    from src import documents
+    t = ticker.upper()
+    return {"documents": documents.manifest(t), "timeline": documents.timeline(t)}
+
+
+@app.get("/api/company/{ticker}/search")
+def company_search(ticker: str, q: str, k: int = 8):
+    from src import documents
+    return {"query": q, "results": documents.search(ticker.upper(), q, k=min(k, 20))}
+
+
 @app.post("/api/company/{ticker}/chat")
 def company_chat(ticker: str, body: dict):
     if not llm.is_configured():

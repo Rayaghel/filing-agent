@@ -172,11 +172,24 @@ TOOLS = [
             "required": ["key"]}}},
 ]
 
+TOOLS.append({"type": "function", "function": {
+    "name": "search_filings",
+    "description": "Search the full text of a company's recent filings (quarterly/annual reports, press releases, "
+                   "MD&A) and return the most relevant passages with form and date. Use for anything about "
+                   "operations, production, weather, maintenance, repairs, outages, strikes, permits, guidance, "
+                   "costs, projects, or management commentary.",
+    "parameters": {"type": "object", "properties": {
+        "query": {"type": "string", "description": "What to look for, in plain words"},
+        "ticker": {"type": "string", "description": "Company ticker; defaults to the company on this page"}},
+        "required": ["query"]}}})
+
 TOOL_PROMPT = """
 You can also read other data with tools. The UNIVERSE table lists every company in the
 app with headline metrics; for anything beyond those columns (cash, debt, history,
 score breakdown, filing summary) call get_company. For commodity prices and forecasts
 call get_commodity. Never guess another company's numbers: look them up.
+For operations, events, guidance or anything management wrote, call search_filings and cite the
+form and filing date of each passage you rely on (e.g. "10-Q filed 2026-11-06").
 
 UNIVERSE (all companies; money in USD; ratios as decimals):
 """
@@ -226,8 +239,14 @@ def _drivers_brief(dr: dict | None) -> dict | None:
     }
 
 
-def run_tool(name: str, args: dict) -> dict:
+def run_tool(name: str, args: dict, page_ticker: str = "") -> dict:
     try:
+        if name == "search_filings":
+            from src import documents
+            t = str(args.get("ticker") or page_ticker).upper().strip()
+            hits = documents.search(t, str(args.get("query", "")), k=6)
+            return {"ticker": t, "passages": [{**h, "text": h["text"][:1400]} for h in hits]} if hits else \
+                {"ticker": t, "passages": [], "note": "No stored filings match; the library may still be loading."}
         if name == "get_company":
             return fact_sheet(str(args.get("ticker", "")).upper().strip())
         if name == "get_commodity":
@@ -258,8 +277,9 @@ def answer(ticker: str, messages: list[dict]) -> dict:
                 args = json.loads(c["function"].get("arguments") or "{}")
             except json.JSONDecodeError:
                 args = {}
-            result = run_tool(fn, args)
-            sources.append({"tool": fn, "arg": args.get("ticker") or args.get("key"),
+            result = run_tool(fn, args, ticker.upper())
+            sources.append({"tool": fn, "arg": args.get("query") if fn == "search_filings" else
+                            (args.get("ticker") or args.get("key")),
                             "ok": "error" not in result})
             convo.append({"role": "tool", "tool_call_id": c["id"],
                           "content": json.dumps(result, separators=(",", ":"))})
