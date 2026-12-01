@@ -30,6 +30,9 @@ DRIVERS = {
     "vix": ("VIXCLS", "Market fear (VIX)", "level", 0, "index"),
     "china_imports": ("XTIMVA01CNM667S", "China imports (demand proxy)", "log", 2, "USD"),
     "us_industry": ("INDPRO", "US industrial production", "log", 1, "index"),
+    # free supply-side data (src/supply.py)
+    "lme_stocks": ("supply:lme", "LME copper warehouse stocks", "log", 0, "t"),
+    "visible_stocks": ("supply:visible", "Exchange stocks (LME + Shanghai)", "log", 0, "t"),
 }
 
 COMMODITY_DRIVERS = {
@@ -75,15 +78,22 @@ def _add(month: str, k: int) -> str:
     return f"{y + m // 12}-{m % 12 + 1:02d}"
 
 
-def load_panel(key: str) -> dict:
+def _supply_series(sid: str) -> dict[str, float]:
+    """Monthly series from src.supply, e.g. 'supply:lme' or 'supply:visible'."""
+    from src import supply
+    field = sid.split(":", 1)[1]
+    return {m: r[field] for m, r in supply.copper_monthly().items() if r.get(field) is not None}
+
+
+def load_panel(key: str, extra_drivers: list[str] | None = None) -> dict:
     """Aligned monthly panel: price + drivers (lag-shifted so each month only uses
     figures that were published by then)."""
     h = commodity_history(key)
     price = {d[:7]: c for d, c in zip(h["dates"], h["close"])}
     raw = {}
-    for name in COMMODITY_DRIVERS[key]:
+    for name in (extra_drivers or COMMODITY_DRIVERS[key]):
         sid, _, _, lag, _ = DRIVERS[name]
-        m = _monthly(fred_series(sid))
+        m = _supply_series(sid) if sid.startswith("supply:") else _monthly(fred_series(sid))
         raw[name] = {_add(k, lag): v for k, v in m.items()}   # value becomes known `lag` months later
     months = sorted(m for m in price if m >= START and all(m in raw[n] for n in raw))
     # the current month may be partial for prices but drivers may lag; keep months with full data
