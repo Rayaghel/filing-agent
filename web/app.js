@@ -1110,7 +1110,7 @@ async function loadSmelters() {
   const recent = (st) => { const v = st.pct_3m.filter((x) => x !== null); return v.length ? v[v.length - 1] : null; };
   box.innerHTML = `
     <div class="card-head"><div><h2>Smelter heat from satellites <span class="badge">pilot</span></h2>
-      <p class="muted small">Free Sentinel-2 images (European Space Agency) of ${S.sites.length} big copper smelters outside China. Furnaces and molten slag are hot enough to light up the short-wave infrared bands; we count those "hot pixels" in each clear image, month by month.
+      <p class="muted small">Free Sentinel-2 images (European Space Agency) of ${S.sites.length} big copper smelters (${S.sites.filter((x) => x.measurable).length} bright enough to count in the index). Furnaces and molten slag are hot enough to light up the short-wave infrared bands; we count those "hot pixels" in each clear image, month by month.
 </p>
       <p class="xs muted">100% = the smelter's own normal level (its busier months since 2019). It's a heat proxy, not tonnes: clouds, 20 m pixels and one look every few days make single months noisy, so lines are 3-month averages.</p></div></div>
     <div class="grid grid-4" style="margin-bottom:16px">
@@ -1133,7 +1133,7 @@ async function loadSmelters() {
     <h3 style="margin-top:16px">By smelter</h3>
     <div class="table-wrap" style="max-height:340px;overflow:auto"><table class="data"><thead><tr><th>Smelter</th><th>Owner</th><th>Country</th><th>Capacity</th><th>Latest (3m)</th><th>Trend</th></tr></thead><tbody>
       ${S.sites.slice().sort((a, b) => b.capacity_kt - a.capacity_kt).map((st, i) => `<tr><td>${esc(st.name)}${st.note ? `<div class="xs muted">${esc(st.note)}</div>` : ""}</td><td class="small">${esc(st.owner)}</td><td>${esc(st.country)}</td>
-        <td>${num(st.capacity_kt, 0)} kt</td><td class="${(recent(st) ?? 100) < 50 ? "neg" : ""}">${pctTxt(recent(st))}</td>
+        <td>${num(st.capacity_kt, 0)} kt</td><td class="${st.measurable && (recent(st) ?? 100) < 50 ? "neg" : ""}">${st.measurable ? pctTxt(recent(st)) : `<span class="xs muted">too faint to measure</span>`}</td>
         <td><div class="spark" data-site="${esc(st.name)}" style="height:28px;width:140px"></div></td></tr>`).join("")}
     </tbody></table></div>
     <p class="xs muted" style="margin-top:8px">Imagery: Copernicus Sentinel-2 L2A via Microsoft Planetary Computer. Capacities are approximate. Chinese smelters (about half the world's output) aren't covered yet beyond Guixi.</p>`;

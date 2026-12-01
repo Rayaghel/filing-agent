@@ -299,6 +299,9 @@ EVENTS = [
 ]
 
 
+MIN_BASELINE = 3.0     # hot pixels per clear image in a normal month
+
+
 def _smooth(vals: list, w: int = 3) -> list:
     out = []
     for i in range(len(vals)):
@@ -344,9 +347,15 @@ def index(start: str = "2019-01", end: str | None = None) -> dict:
             out.append(round(num / den, 1) if den else None)
         return out
 
-    names = list(sites)
+    # Sites whose normal level is only a few hot pixels per image swing 0%↔200% on noise;
+    # they stay in the table but are left out of the index. Closed controls (Ventanas,
+    # Hayden) count: lost capacity is real.
+    for st in sites.values():
+        st["measurable"] = bool(st["baseline"] and st["baseline"] >= MIN_BASELINE)
+    names = [n for n, st in sites.items() if st["measurable"]]
     by_country = {}
-    for n, st in sites.items():
+    for n in names:
+        st = sites[n]
         by_country.setdefault(st["country"], []).append(n)
     checks = []
     for e in EVENTS:
@@ -365,7 +374,7 @@ def index(start: str = "2019-01", end: str | None = None) -> dict:
         "months": months,
         "world": agg(names),
         "countries": {c: agg(ns) for c, ns in sorted(by_country.items(), key=lambda kv: -sum(sites[n]["capacity_kt"] for n in kv[1]))},
-        "sites": [{k: st[k] for k in ("name", "owner", "country", "lat", "lon", "capacity_kt", "note", "baseline")}
+        "sites": [{k: st[k] for k in ("name", "owner", "country", "lat", "lon", "capacity_kt", "note", "baseline", "measurable")}
                   | {"pct_3m": [None if v is None else round(v, 1) for v in st["pct_3m"]],
                      "raw": [None if v is None else round(v, 1) for v in st["raw"]],
                      "looks": st["looks"]} for st in sites.values()],

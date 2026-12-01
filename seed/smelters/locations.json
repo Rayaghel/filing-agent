@@ -1,0 +1,186 @@
+{
+ "Chuquicamata": {
+  "status": "located",
+  "lat": -22.316,
+  "lon": -68.88,
+  "days_with_heat": 12,
+  "days_checked": 14,
+  "shift_km": 2.8
+ },
+ "Caletones (El Teniente)": {
+  "status": "located",
+  "lat": -34.108,
+  "lon": -70.456,
+  "days_with_heat": 14,
+  "days_checked": 14,
+  "shift_km": 0.4
+ },
+ "Altonorte": {
+  "status": "located",
+  "lat": -23.78,
+  "lon": -70.32,
+  "days_with_heat": 14,
+  "days_checked": 14,
+  "shift_km": 1.3
+ },
+ "Potrerillos": {
+  "status": "located",
+  "lat": -26.432,
+  "lon": -69.476,
+  "days_with_heat": 13,
+  "days_checked": 14,
+  "shift_km": 0.8
+ },
+ "Chagres": {
+  "status": "located",
+  "lat": -32.804,
+  "lon": -70.952,
+  "days_with_heat": 12,
+  "days_checked": 14,
+  "shift_km": 1.6
+ },
+ "Hern\u00e1n Videla Lira (Paipote)": {
+  "status": "located",
+  "lat": -27.384,
+  "lon": -70.312,
+  "days_with_heat": 9,
+  "days_checked": 14,
+  "shift_km": 6.6
+ },
+ "Ventanas": {
+  "status": "located",
+  "lat": -32.76,
+  "lon": -71.476,
+  "days_with_heat": 12,
+  "days_checked": 14,
+  "shift_km": 1.2
+ },
+ "Ilo": {
+  "status": "located",
+  "lat": -17.5,
+  "lon": -71.36,
+  "days_with_heat": 12,
+  "days_checked": 14,
+  "shift_km": 5.0
+ },
+ "Kennecott (Garfield)": {
+  "status": "located",
+  "lat": 40.736,
+  "lon": -112.152,
+  "days_with_heat": 10,
+  "days_checked": 14,
+  "shift_km": 4.3
+ },
+ "Miami": {
+  "status": "located",
+  "lat": 33.42,
+  "lon": -110.86,
+  "days_with_heat": 10,
+  "days_checked": 14,
+  "shift_km": 1.9
+ },
+ "Hayden": {
+  "status": "located",
+  "lat": 33.0,
+  "lon": -110.768,
+  "days_with_heat": 13,
+  "days_checked": 14,
+  "shift_km": 1.2
+ },
+ "Atlantic Copper (Huelva)": {
+  "status": "located",
+  "lat": 37.188,
+  "lon": -6.904,
+  "days_with_heat": 4,
+  "days_checked": 14,
+  "shift_km": 5.9
+ },
+ "Hamburg": {
+  "status": "located",
+  "lat": 53.512,
+  "lon": 10.036,
+  "days_with_heat": 8,
+  "days_checked": 14,
+  "shift_km": 1.6
+ },
+ "Pirdop": {
+  "status": "located",
+  "lat": 42.716,
+  "lon": 24.172,
+  "days_with_heat": 13,
+  "days_checked": 14,
+  "shift_km": 4.0
+ },
+ "R\u00f6nnsk\u00e4r": {
+  "status": "located",
+  "lat": 64.664,
+  "lon": 21.284,
+  "days_with_heat": 13,
+  "days_checked": 14,
+  "shift_km": 0.9
+ },
+ "G\u0142og\u00f3w": {
+  "status": "located",
+  "lat": 51.636,
+  "lon": 16.072,
+  "days_with_heat": 10,
+  "days_checked": 14,
+  "shift_km": 5.1
+ },
+ "Mufulira": {
+  "status": "located",
+  "lat": -12.54,
+  "lon": 28.236,
+  "days_with_heat": 13,
+  "days_checked": 14,
+  "shift_km": 1.2
+ },
+ "Tsumeb": {
+  "status": "located",
+  "lat": -19.224,
+  "lon": 17.724,
+  "days_with_heat": 13,
+  "days_checked": 14,
+  "shift_km": 2.3
+ },
+ "Gresik (PT Smelting)": {
+  "status": "located",
+  "lat": -7.176,
+  "lon": 112.668,
+  "days_with_heat": 9,
+  "days_checked": 14,
+  "shift_km": 3.5
+ },
+ "Manyar (Gresik)": {
+  "status": "located",
+  "lat": -7.072,
+  "lon": 112.62,
+  "days_with_heat": 6,
+  "days_checked": 14,
+  "shift_km": 2.2
+ },
+ "Naoshima": {
+  "status": "located",
+  "lat": 34.46,
+  "lon": 133.996,
+  "days_with_heat": 11,
+  "days_checked": 14,
+  "shift_km": 1.2
+ },
+ "Onsan": {
+  "status": "located",
+  "lat": 35.472,
+  "lon": 129.356,
+  "days_with_heat": 14,
+  "days_checked": 14,
+  "shift_km": 3.6
+ },
+ "Guixi": {
+  "status": "located",
+  "lat": 28.348,
+  "lon": 117.22,
+  "days_with_heat": 14,
+  "days_checked": 14,
+  "shift_km": 5.7
+ }
+}
