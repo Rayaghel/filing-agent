@@ -237,6 +237,17 @@ def smelter_image(name: str, month: str | None = None):
     return FileResponse(out, media_type="image/png", headers={"Cache-Control": "max-age=86400"})
 
 
+@app.get("/api/mines")
+def mines_all():
+    return _read(PROCESSED_DIR / "mines" / "summary.json")
+
+
+@app.get("/api/company/{ticker}/sites")
+def company_sites(ticker: str):
+    from src import mines
+    return {"sites": mines.for_ticker(ticker.upper())}
+
+
 @app.get("/api/glossary")
 def get_glossary():
     return glossary.as_dict()
@@ -305,6 +316,7 @@ def get_holdings():
             "rules": {"sell": ["Opportunity flag lost (Quality or Value below 60)",
                                f"Value below {holdings.SELL_VALUE_BELOW}"],
                       "review": ["Latest filing: guidance cut, closure, impairment or financing stress",
+                                 "A mine's night lights (satellite) under 55% of normal for 3 months",
                                  "High leverage or negative free cash flow two years running",
                                  "New filing since purchase"],
                       "warning": ["Commodities >40% above long-run prices"]}}

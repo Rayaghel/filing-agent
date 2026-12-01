@@ -68,6 +68,8 @@ def run_documents() -> bool:
     ok = _run("documents", ["src.documents"])
     _run("supply", ["src.supply"] + ([] if LLM_API_KEY else ["--no-llm"]))
     _run("smelters", ["src.smelters"])       # satellite heat: only the current month is re-read
+    if os.environ.get("EARTHDATA_TOKEN"):
+        _run("mines", ["src.mines"])         # night lights: only months not yet stored
     return ok
 
 

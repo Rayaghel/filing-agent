@@ -109,6 +109,14 @@ def signals(holding: dict, company: dict | None, row: dict | None) -> dict:
         latest = company.get("latest_filing") or {}
         if latest.get("filed") and latest["filed"] > holding["buy_date"]:
             review.append({"rule": "new_filing", "text": f"New {latest.get('form')} filed {latest['filed']} since you bought"})
+    try:                                     # mine sites going dark at night (satellite)
+        from src import mines
+        for m in mines.for_ticker(holding["ticker"]):
+            if m["status"] in ("possible_stop", "lower"):
+                (review if m["status"] == "possible_stop" else warn).append({
+                    "rule": "site_dark", "text": f"{m['name']} (satellite night lights): {m['why']}"})
+    except Exception:
+        pass
     status = "sell" if sell else "review" if review else "hold"
     return {"status": status, "sell": sell, "review": review, "warnings": warn}
 

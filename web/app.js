@@ -395,6 +395,7 @@ async function renderCompany(ticker) {
     ${d.flags.length ? `<section class="row">${d.flags.map(flagBadge).join("")}</section>` : ""}
 
     <section class="card" id="reportsCard"><div class="skeleton">Loading reports…</div></section>
+    <section class="card" id="sitesCard" hidden></section>
 
     ${valuationCard(d, ccy)}
 
@@ -538,6 +539,7 @@ async function renderCompany(ticker) {
 
   setupChat(d);
   loadReports(d);
+  loadSites(d);
   if (!state.status.static) api("/api/holdings").then((h) => {
     const mine = h.holdings.filter((x) => x.ticker === d.ticker);
     if (mine.length && $("#heldBadge")) {
@@ -1092,6 +1094,39 @@ async function loadSupply() {
   });
 }
 
+
+/* ---------------- mine sites at night (satellite) ---------------- */
+async function loadSites(d) {
+  const box = $("#sitesCard");
+  if (!box || state.status.static) return;
+  let r;
+  try { r = await api(`/api/company/${d.ticker}/sites`); } catch (e) { return; }
+  if (!r.sites || !r.sites.length) return;
+  box.hidden = false;
+  const badge = (st) => ({ possible_stop: `<span class="badge bad">possible stop</span>`, lower: `<span class="badge watch">lower</span>`,
+    normal: `<span class="badge good">normal</span>`, unmeasurable: `<span class="badge">too dark to judge</span>` }[st.status] || `<span class="badge">—</span>`);
+  const M = r.sites[0].months;
+  box.innerHTML = `
+    <div class="card-head"><div><h2>Sites at night, from space <span class="badge">pilot</span></h2>
+      <p class="muted small">A working mine lights its pit, plant and camp all night; a stopped one goes dark. NASA's VIIRS satellite measures this every month (~500 m pixels, ~11 km box around each site). 100% = the site's normal of the previous year.</p></div></div>
+    <div class="table-wrap"><table class="data"><thead><tr><th>Site</th><th>Status</th><th>Last 3 months</th><th>vs a year ago</th><th>Night light since 2019</th></tr></thead><tbody>
+    ${r.sites.map((s) => `<tr><td>${esc(s.name)}<div class="xs muted">${esc(s.country)} · ${esc(s.kind)}${s.note ? ` · ${esc(s.note)}` : ""}</div></td>
+      <td>${badge(s)}<div class="xs muted">${esc(s.why)}</div></td>
+      <td>${s.pct_3m.filter((x) => x !== null).length ? num(s.pct_3m.filter((x) => x !== null).at(-1), 0) + "%" : "—"}<div class="xs muted">to ${esc(s.last_month || "—")}</div></td>
+      <td class="${(s.yoy_pct ?? 0) < -20 ? "neg" : ""}">${s.yoy_pct === null || s.yoy_pct === undefined ? "—" : (s.yoy_pct > 0 ? "+" : "") + num(s.yoy_pct, 0) + "%"}</td>
+      <td><div class="spark" data-site="${esc(s.name)}" style="height:34px;width:180px"></div></td></tr>`).join("")}
+    </tbody></table></div>
+    <p class="xs muted" style="margin-top:8px">Tested on known events: it caught Cobre Panamá's 2023 shutdown (lights −85%) and the 2022 Las Bambas blockade (≈ −25%), but not Peñasquito's 2023 strike (lights stayed on). So a dark site is worth checking; a lit site doesn't prove full production. Months appear about 4–6 weeks after they end. Source: NASA Black Marble (VNP46A3).</p>`;
+  const by = Object.fromEntries(r.sites.map((s) => [s.name, s]));
+  box.querySelectorAll(".spark").forEach((el) => {
+    const s = by[el.dataset.site];
+    if (!s || !window.echarts) return;
+    echarts.init(el).setOption({ animation: false, grid: { left: 0, right: 0, top: 2, bottom: 2 },
+      xAxis: { type: "category", show: false, data: M }, yAxis: { type: "value", show: false, min: 0 },
+      tooltip: { trigger: "axis", confine: true, valueFormatter: (v) => (v === null || v === undefined ? "—" : num(v, 0)) },
+      series: [{ type: "line", data: s.raw, showSymbol: false, connectNulls: true, color: series(1), lineStyle: { width: 1.5 }, areaStyle: { opacity: 0.12 } }] });
+  });
+}
 
 /* ---------------- smelter heat from satellites ---------------- */
 async function loadSmelters() {

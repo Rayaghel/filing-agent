@@ -23,3 +23,4 @@ httpx==0.29.0
 rasterio==1.5.2
 pystac-client==0.9.1
 planetary-computer==1.0.0
+h5py==3.16.0
