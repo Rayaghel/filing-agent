@@ -151,8 +151,13 @@ class LLMError(RuntimeError):
 
 
 def _post(body: dict) -> dict:
-    resp = requests.post(f"{LLM_BASE_URL.rstrip('/')}/chat/completions",
-                         headers={"Authorization": f"Bearer {LLM_API_KEY}"}, json=body, timeout=180)
+    import time
+    for attempt in range(3):          # retry temporary server errors (502/503/504) with backoff
+        resp = requests.post(f"{LLM_BASE_URL.rstrip('/')}/chat/completions",
+                             headers={"Authorization": f"Bearer {LLM_API_KEY}"}, json=body, timeout=180)
+        if resp.status_code not in (500, 502, 503, 504) or attempt == 2:
+            break
+        time.sleep(3 * (attempt + 1))
     if resp.status_code == 401:
         raise LLMError("DeepSeek rejected the API key (401). Re-enter DEEPSEEK_API_KEY in Render → "
                        "filing-agent-9p6e → Environment: paste only the key (starts with 'sk-'), "
@@ -165,10 +170,11 @@ def _post(body: dict) -> dict:
     return resp.json()
 
 
-def chat(messages: list[dict], model: str = LLM_MODEL_SMART, json_mode: bool = True) -> str:
+def chat(messages: list[dict], model: str = LLM_MODEL_SMART, json_mode: bool = True,
+         temperature: float = 0.1) -> str:
     if not LLM_API_KEY:
         raise RuntimeError("DEEPSEEK_API_KEY is not set")
-    body = {"model": model, "messages": messages, "temperature": 0.1}
+    body = {"model": model, "messages": messages, "temperature": temperature}
     if json_mode:
         body["response_format"] = {"type": "json_object"}
     return _post(body)["choices"][0]["message"]["content"]

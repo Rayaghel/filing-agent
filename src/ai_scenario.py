@@ -138,7 +138,8 @@ def run(key: str, force: bool = False) -> dict:
     return result
 
 
-def ai_view(key, info, spot, label, unit, long_run, heads, today: date, past: bool = False) -> dict:
+def ai_view(key, info, spot, label, unit, long_run, heads, today: date, past: bool = False,
+            extra_context: str = "") -> dict:
     """One AI scenario from a set of headlines and the driver data as of `today`."""
     model12 = (info.get("forecast") or {}).get("horizons", {}).get("12")
     model_view = f"{math.exp(model12) - 1:+.0%}" if model12 is not None else "no view"
@@ -148,6 +149,9 @@ def ai_view(key, info, spot, label, unit, long_run, heads, today: date, past: bo
         headlines="\n".join(f"{h['id']} | {h['date']} | {h['source']} | {h['title']}" for h in heads),
         keys=", ".join(d["driver"] for d in info["drivers"]),
     )
+    if extra_context:
+        prompt = prompt.replace("The price model uses these drivers.",
+                                extra_context + "\n\nThe price model uses these drivers.", 1)
     system = SYSTEM + (PAST_RULE.format(today=today.isoformat()) if past else "")
     try:
         raw = llm.chat([{"role": "system", "content": system}, {"role": "user", "content": prompt}],
