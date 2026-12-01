@@ -79,7 +79,9 @@ def shfe_stocks(start: date = date(2015, 1, 2)) -> dict:
                 r = requests.get(SHFE_URL.format(d=d.strftime("%Y%m%d")), headers=UA, timeout=30)
                 if r.status_code == 200 and r.text.lstrip().startswith("{"):
                     rows = r.json().get("o_cursor", [])
-                    tot = [x for x in rows if str(x.get("VARID", "")).strip() == "cu"
+                    # newer files carry VARID 'cu'; older ones only the name '铜$$COPPER'
+                    tot = [x for x in rows if (str(x.get("VARID", "")).strip() == "cu"
+                                               or str(x.get("VARNAME", "")).strip() == "铜$$COPPER")
                            and str(x.get("WHABBRNAME", "")).endswith("$$Total")]
                     if tot:
                         have[key] = float(tot[0]["SPOTWGHTS"])
