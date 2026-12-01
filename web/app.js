@@ -1105,7 +1105,9 @@ async function loadSmelters() {
   const lastI = W.map((v, i) => (v === null ? -1 : i)).filter((i) => i >= 0).pop();
   const yearAgo = lastI >= 12 ? W[lastI - 12] : null;
   const checks = S.checks || [], passed = checks.filter((c) => c.passed === true).length, tested = checks.filter((c) => c.passed !== null).length;
-  const T = S.icsg_test || {};
+  const T = S.icsg_test || {}, P = S.price_test || {};
+  const badge = (st) => ({ possible_stop: `<span class="badge bad">possible stop</span>`, low: `<span class="badge watch">running low</span>`,
+    running: `<span class="badge good">running</span>`, unmeasurable: `<span class="badge">too faint</span>` }[st.status] || `<span class="badge">—</span>`);
   const pctTxt = (v) => (v === null || v === undefined ? "—" : `${num(v, 0)}%`);
   const recent = (st) => { const v = st.pct_3m.filter((x) => x !== null); return v.length ? v[v.length - 1] : null; };
   box.innerHTML = `
@@ -1117,8 +1119,14 @@ async function loadSmelters() {
       ${stat("Activity index", pctTxt(W[lastI]), `capacity-weighted · ${M[lastI] || "—"}`)}
       ${stat("vs a year ago", yearAgo ? `${W[lastI] - yearAgo > 0 ? "+" : ""}${num(W[lastI] - yearAgo, 0)} pts` : "—", yearAgo ? `${pctTxt(yearAgo)} in ${M[lastI - 12]}` : "")}
       ${stat("Known events seen", `${passed} of ${tested}`, "closures & start-ups the index should catch")}
-      ${stat("Tracks ICSG output?", T.spearman === undefined ? "—" : `ρ = ${T.spearman}`, T.n ? `${T.n} months vs ICSG refined growth${T.p_naive !== undefined ? ` · p≈${T.p_naive} (overlapping, optimistic)` : ""}` : "not enough overlap yet")}
+      ${stat("Possible stops", `${S.sites.filter((x) => x.status === "possible_stop").length}`, `plus ${S.sites.filter((x) => x.status === "low").length} running low · last 3 months`)}
     </div>
+    <div class="callout small" style="margin-bottom:16px"><b>Does it move the copper price?</b> Not detectably.
+      Change in the index vs copper's return over the same 3 months: ρ = ${P.same_3m?.rho ?? "—"} (p ${P.same_3m?.p ?? "—"});
+      vs the <i>next</i> 3 months: ρ = ${P.next_3m?.rho ?? "—"} (p ${P.next_3m?.p ?? "—"}).
+      Against ICSG's world refined-output growth: ρ = ${T.spearman ?? "—"} over ${T.n ?? 0} months.
+      None of these is statistically different from zero: the sites tracked are roughly a quarter of world smelting and China is barely covered. Use it to see whether a specific plant is running, not to forecast the price.
+      Smelters are <i>supply</i> of refined copper, not consumption: lower smelter activity means less refined metal, which on its own would tend to support the price.</div>
     <div class="grid grid-2">
       <div><h3>Activity, % of normal (3-month average)</h3><div class="chart" id="smeltChart" style="height:280px"></div></div>
       <div><h3>Does it see what really happened?</h3>
@@ -1130,12 +1138,17 @@ async function loadSmelters() {
         <p class="xs muted">Average hot pixels per clear image in the months before and after. "Seen" = activity fell by more than half (closures) or clearly appeared (start-ups).</p>
       </div>
     </div>
-    <h3 style="margin-top:16px">By smelter</h3>
-    <div class="table-wrap" style="max-height:340px;overflow:auto"><table class="data"><thead><tr><th>Smelter</th><th>Owner</th><th>Country</th><th>Capacity</th><th>Latest (3m)</th><th>Trend</th></tr></thead><tbody>
-      ${S.sites.slice().sort((a, b) => b.capacity_kt - a.capacity_kt).map((st, i) => `<tr><td>${esc(st.name)}${st.note ? `<div class="xs muted">${esc(st.note)}</div>` : ""}</td><td class="small">${esc(st.owner)}</td><td>${esc(st.country)}</td>
+    <h3 style="margin-top:16px">By smelter <span class="xs muted">— tap a row to see the satellite picture</span></h3>
+    <div class="table-wrap" style="max-height:380px;overflow:auto"><table class="data"><thead><tr><th>Smelter</th><th>Status</th><th>Owner</th><th>Country</th><th>Capacity</th><th>Latest (3m)</th><th>Trend</th></tr></thead><tbody>
+      ${S.sites.slice().sort((a, b) => b.capacity_kt - a.capacity_kt).map((st, i) => `<tr class="site-row" data-site="${esc(st.name)}" style="cursor:pointer"><td>${esc(st.name)}${st.note ? `<div class="xs muted">${esc(st.note)}</div>` : ""}</td>
+        <td>${badge(st)}<div class="xs muted">${esc(st.why || "")}${st.last_look ? ` Last clear image ${esc(st.last_look)}.` : ""}</div></td><td class="small">${esc(st.owner)}</td><td>${esc(st.country)}</td>
         <td>${num(st.capacity_kt, 0)} kt</td><td class="${st.measurable && (recent(st) ?? 100) < 50 ? "neg" : ""}">${st.measurable ? pctTxt(recent(st)) : `<span class="xs muted">too faint to measure</span>`}</td>
         <td><div class="spark" data-site="${esc(st.name)}" style="height:28px;width:140px"></div></td></tr>`).join("")}
     </tbody></table></div>
+    <div id="siteViewer" style="margin-top:16px"></div>
+    <p class="xs muted" style="margin-top:8px">How often: Sentinel-2 passes every ~5 days; the server re-reads the current month every day and keeps the 4 clearest images per month. "% of normal" compares each month with the same calendar month in other years (heat counts are strongly seasonal).
+      Status: <b>possible stop</b> = under 15% of normal for 3 months, <b>running low</b> = under 40%.
+      Coverage: ${num(S.sites.reduce((a, x) => a + x.capacity_kt, 0) / 1000, 1)} Mt/yr of nominal capacity tracked, ${num(S.sites.filter((x) => x.measurable).reduce((a, x) => a + x.capacity_kt, 0) / 1000, 1)} Mt in the index, out of roughly 23 Mt of world primary smelter output (about a quarter); China, ~half the world, is only represented by Guixi.</p>
     <p class="xs muted" style="margin-top:8px">Imagery: Copernicus Sentinel-2 L2A via Microsoft Planetary Computer. Capacities are approximate. Chinese smelters (about half the world's output) aren't covered yet beyond Guixi.</p>`;
   const countries = Object.keys(S.countries).slice(0, 4);
   baseChart($("#smeltChart"), {
@@ -1154,6 +1167,22 @@ async function loadSmelters() {
       xAxis: { type: "category", show: false, data: M }, yAxis: { type: "value", show: false, min: 0, max: 200 },
       series: [{ type: "line", data: st.pct_3m, showSymbol: false, connectNulls: true, color: series(1), lineStyle: { width: 1.5 }, silent: true }] });
   });
+  const viewer = $("#siteViewer");
+  const show = (name, month) => {
+    const url = (m) => `/api/supply/smelters/image?name=${encodeURIComponent(name)}${m ? `&month=${m}` : ""}`;
+    viewer.innerHTML = `<div class="card-head"><div><h3>${esc(name)} from space</h3>
+      <p class="xs muted">Left: natural colour. Right: short-wave infrared, where furnaces, molten slag and fresh anodes glow. Red = hot pixels; yellow box = the area counted. Pictures take a few seconds the first time.</p></div>
+      <div class="row" style="gap:8px;align-items:center"><label class="xs muted">Compare month <input type="month" id="siteMonth" min="2019-01" max="${M[M.length - 1]}" value="${month || ""}"></label>
+      <button class="btn" id="siteClose" type="button">×</button></div></div>
+      <div class="grid grid-2"><figure style="margin:0"><img src="${url(null)}" alt="Latest clear satellite image of ${esc(name)}" style="width:100%;border-radius:8px" loading="lazy"><figcaption class="xs muted">Latest clear image</figcaption></figure>
+      <figure style="margin:0" id="siteCmp">${month ? `<img src="${url(month)}" alt="${esc(name)} in ${month}" style="width:100%;border-radius:8px"><figcaption class="xs muted">Clearest image in ${month}</figcaption>` : `<div class="muted small" style="padding:24px">Pick a month to compare (e.g. before a closure).</div>`}</figure></div>`;
+    $("#siteMonth").onchange = (e) => show(name, e.target.value);
+    $("#siteClose").onclick = () => { viewer.innerHTML = ""; };
+    viewer.querySelectorAll("img").forEach((im) => { im.onerror = () => { im.replaceWith(Object.assign(document.createElement("div"), { className: "muted small", style: "padding:24px", textContent: "No clear image for that period (or imagery service busy)." })); }; });
+    viewer.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  };
+  const ev = { Ventanas: "2022-03", Hayden: "2019-03", "Kennecott (Garfield)": "2022-06", "Manyar (Gresik)": "2023-06" };
+  document.querySelectorAll("#smelterCard .site-row").forEach((tr) => { tr.onclick = () => show(tr.dataset.site, ev[tr.dataset.site]); });
 }
 
 /** Show the current scenario's 12-month price as a point on the forecast chart. */

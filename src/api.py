@@ -6,6 +6,7 @@ import base64
 import hmac
 import json
 import os
+from datetime import datetime, timezone
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, PlainTextResponse
@@ -210,6 +211,30 @@ def supply_copper():
 @app.get("/api/supply/smelters")
 def supply_smelters():
     return _read(PROCESSED_DIR / "smelters" / "summary.json")
+
+
+@app.get("/api/supply/smelters/image")
+def smelter_image(name: str, month: str | None = None):
+    """Satellite picture of one smelter (latest clear look, or the clearest in `month`), cached."""
+    import re
+    from fastapi.responses import FileResponse
+    from src import smelters
+    if month and not re.fullmatch(r"\d{4}-\d{2}", month):
+        raise HTTPException(400, "month must be YYYY-MM")
+    if name not in {s["name"] for s in smelters.smelter_list()}:
+        raise HTTPException(404, "Unknown smelter")
+    tag = month or ("latest-" + datetime.now(timezone.utc).date().isoformat())
+    out = PROCESSED_DIR / "smelters" / "images" / f"{smelters._site_path(name).stem}_{tag}.png"
+    if not out.exists():
+        for old in out.parent.glob(f"{smelters._site_path(name).stem}_latest-*.png") if not month else []:
+            old.unlink(missing_ok=True)
+        try:
+            r = smelters.snapshot(name, month, out=out)
+        except Exception as e:
+            raise HTTPException(502, f"Imagery service failed: {e}")
+        if not r:
+            raise HTTPException(404, "No clear image found for that period")
+    return FileResponse(out, media_type="image/png", headers={"Cache-Control": "max-age=86400"})
 
 
 @app.get("/api/glossary")

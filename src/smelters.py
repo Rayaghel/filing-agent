@@ -35,7 +35,7 @@ SMELTERS = [
     ("Potrerillos", "Codelco", "Chile", -26.432, -69.468, 170, ""),
     ("Chagres", "Anglo American", "Chile", -32.790, -70.950, 140, ""),
     ("Hernán Videla Lira (Paipote)", "Enami", "Chile", -27.430, -70.270, 100, ""),
-    ("Ventanas", "Codelco", "Chile", -32.750, -71.480, 120, "Closed May 2023 (control)"),
+    ("Ventanas", "Codelco", "Chile", -32.750, -71.480, 120, "Smelter closed May 2023 (control); the refinery next door still shows a little heat"),
     ("Ilo", "Southern Copper", "Peru", -17.545, -71.360, 360, ""),
     ("Kennecott (Garfield)", "Rio Tinto", "USA", 40.722, -112.200, 300, "Long maintenance shutdown 2023"),
     ("Miami", "Freeport-McMoRan", "USA", 33.405, -110.870, 220, ""),
@@ -299,6 +299,7 @@ EVENTS = [
 ]
 
 
+INDEX_HALF = 0.012     # half-width (degrees) of the box counted for the index, ~2.7 km
 MIN_BASELINE = 3.0     # hot pixels per clear image in a normal month
 
 
@@ -318,9 +319,42 @@ def site_series(name: str, months: list[str]) -> dict:
     vals = [v for v in raw if v is not None]
     # "Normal" = 75th percentile of the months it was seen: robust to clouds and to idle spells.
     base = float(np.percentile(vals, 75)) if len(vals) >= 6 else None
-    pct = [None if (v is None or not base) else min(v / base, 2.0) * 100 for v in raw]
-    return {"raw": raw, "share": share, "pct": pct, "pct_3m": _smooth(pct), "baseline": base,
+    # Hot-pixel counts are strongly seasonal (sun angle; at Guixi/Onsan June is 20-40x
+    # January), so each month is compared with the same calendar month in other years.
+    by_cal = {}
+    for m, v in zip(months, raw):
+        if v is not None:
+            by_cal.setdefault(m[5:7], []).append(v)
+    cal_base = {k: float(np.percentile(v, 75)) for k, v in by_cal.items() if len(v) >= 3}
+    pct = []
+    for m, v in zip(months, raw):
+        b = max(cal_base.get(m[5:7], base or 0), (base or 0) * 0.15)   # floor: avoid dividing by ~0
+        pct.append(None if (v is None or not base or not b) else min(v / b, 2.0) * 100)
+    return {"raw": raw, "share": share, "pct": pct, "pct_3m": _smooth(pct), "baseline": base, "cal_base": cal_base,
             "looks": [data.get(m, {}).get("looks", 0) for m in months]}
+
+
+def status(name: str, pct_3m: list, measurable: bool, cal_base: dict | None = None) -> dict:
+    """Running / running low / possible stop, from the seasonally adjusted 3-month level.
+
+    Possible stop: under 15% of normal for the season. Running low: under 40%.
+    A single look "shows heat" when it has at least 30% of that calendar month's normal
+    hot-pixel count (a stray pixel or two is noise, e.g. a refinery next to a closed smelter).
+    """
+    if not measurable:
+        return {"status": "unmeasurable", "why": "Too little heat is visible here to judge."}
+    data = load_site(name)
+    looks = sorted((l for m in sorted(data)[-3:] for l in data[m].get("days", [])), key=lambda l: l["day"])[-4:]
+    seen = sum(l["hot"] >= max(2.0, 0.3 * (cal_base or {}).get(l["day"][5:7], 0)) for l in looks)
+    cur = next((v for v in reversed(pct_3m) if v is not None), None)
+    tail = f"; heat in {seen} of the last {len(looks)} clear images" if looks else ""
+    if cur is None:
+        return {"status": "unknown", "why": "No clear images recently."}
+    if cur < 15:
+        return {"status": "possible_stop", "why": f"Heat at {cur:.0f}% of normal for the season over 3 months{tail}."}
+    if cur < 40:
+        return {"status": "low", "why": f"Heat at {cur:.0f}% of normal for the season over 3 months{tail}."}
+    return {"status": "running", "why": f"Heat at {cur:.0f}% of normal for the season{tail}."}
 
 
 def _mean(xs):
@@ -377,7 +411,10 @@ def index(start: str = "2019-01", end: str | None = None) -> dict:
         "sites": [{k: st[k] for k in ("name", "owner", "country", "lat", "lon", "capacity_kt", "note", "baseline", "measurable")}
                   | {"pct_3m": [None if v is None else round(v, 1) for v in st["pct_3m"]],
                      "raw": [None if v is None else round(v, 1) for v in st["raw"]],
-                     "looks": st["looks"]} for st in sites.values()],
+                     "looks": st["looks"], **status(st["name"], st["pct_3m"], st["measurable"], st["cal_base"]),
+                     "last_look": next((l["day"] for m in sorted(load_site(st["name"]), reverse=True)
+                                        for l in sorted(load_site(st["name"])[m].get("days", []), key=lambda x: x["day"], reverse=True)), None)}
+                    for st in sites.values()],
         "checks": checks,
     }
 
@@ -405,8 +442,36 @@ def icsg_test(ix: dict) -> dict:
     return out
 
 
+def price_test(ix: dict) -> dict:
+    """Do changes in smelter heat line up with copper price moves (same or following months)?"""
+    import pandas as pd
+    from scipy.stats import spearmanr, t as tdist
+    from src.market import commodity_history
+    h = commodity_history("copper")
+    p = pd.Series(h["close"], index=[d[:7] for d in h["dates"]])
+    p = np.log(p[~p.index.duplicated(keep="last")])
+    w = pd.Series(ix["world"], index=ix["months"], dtype=float)
+    df = pd.DataFrame({"p": p, "w": w}).dropna()
+    d3 = df.w.diff(3)
+    out = {}
+    for key, y in (("same_3m", df.p - df.p.shift(3)), ("next_3m", df.p.shift(-3) - df.p),
+                   ("next_6m", df.p.shift(-6) - df.p)):
+        m = pd.concat([d3, y], axis=1).dropna()
+        if len(m) < 12:
+            continue
+        r = float(spearmanr(m.iloc[:, 0], m.iloc[:, 1])[0])
+        n = max(len(m) // 3, 4)                     # overlapping 3-month windows: ~1/3 independent
+        tt = r * np.sqrt((n - 2) / max(1 - r * r, 1e-9))
+        out[key] = {"rho": round(r, 2), "n": len(m), "eff_n": n, "p": round(float(2 * tdist.sf(abs(tt), n - 2)), 2)}
+    return out
+
+
 def summary() -> dict:
     ix = index()
+    try:
+        ix["price_test"] = price_test(ix)
+    except Exception as e:
+        ix["price_test"] = {"error": str(e)}
     try:
         ix["icsg_test"] = icsg_test(ix)
     except Exception as e:
@@ -414,6 +479,72 @@ def summary() -> dict:
     ix["updated"] = date.today().isoformat()
     (DIR / "summary.json").write_text(json.dumps(ix))
     return ix
+
+
+# ---------------------------------------------------------------- pictures
+
+def _stretch(a, lo=2, hi=98):
+    v = a[a > 0]
+    if not v.size:
+        return np.zeros_like(a, dtype=np.uint8)
+    l, h = np.percentile(v, lo), np.percentile(v, hi)
+    return (np.clip((a - l) / max(h - l, 1e-6), 0, 1) * 255).astype(np.uint8)
+
+
+def snapshot(name: str, day: str | None = None, half: float = 0.02, out=None, size: int = 440) -> dict | None:
+    """Save a picture of one clear look: natural colour | short-wave infrared, hot pixels marked.
+
+    day: 'YYYY-MM-DD' (that day) or 'YYYY-MM' (clearest day that month); default = latest clear look.
+    """
+    from PIL import Image, ImageDraw
+    s = next(x for x in smelter_list() if x["name"] == name)
+    lat, lon = s["lat"], s["lon"]
+    if day and len(day) == 10:
+        rng = (day, day)
+    elif day:
+        import calendar
+        y, m = int(day[:4]), int(day[5:7])
+        rng = (f"{day}-01", f"{day}-{calendar.monthrange(y, m)[1]:02d}")
+    else:
+        from datetime import timedelta
+        rng = ((date.today() - timedelta(days=75)).isoformat(), date.today().isoformat())
+    days = scenes(lat, lon, half, *rng, max_cloud=20 if not day else 60)
+    if not day:
+        days = days[::-1]            # newest first
+    else:
+        days = sorted(days, key=lambda d: d[1][0].properties["eo:cloud_cover"])
+    for d, its in days:
+        for it in its:
+            r = hot_pixels(it, lat, lon, half)
+            if r is None:
+                continue
+            off = 1000 if it.properties.get("s2:processing_baseline", "00.00") >= "04.00" else 0
+            rgb = [_read(it, b, lat, lon, half)[0] for b in ("B04", "B03", "B02")]
+            sw = [_read(it, b, lat, lon, half)[0] for b in ("B12", "B11", "B8A")]
+            r12, r11 = (sw[0] - off) / 1e4, (sw[1] - off) / 1e4
+            hot = (r12 > 0.3) & ((r12 - r11) / (r12 + r11 + 1e-6) > 0.1)
+            nat = Image.fromarray(np.dstack([_stretch(np.minimum(b, np.percentile(b, 99.5))) for b in rgb])).resize((size, size))
+            swir = Image.fromarray(np.dstack([_stretch(b) for b in sw])).resize((size, size), Image.NEAREST)
+            mask = Image.fromarray((hot * 255).astype(np.uint8)).resize((size, size), Image.NEAREST)
+            canvas = Image.new("RGB", (size * 2 + 12, size + 34), (18, 18, 20))
+            for x0, img in ((0, nat), (size + 12, swir)):
+                img = img.copy()
+                red = Image.new("RGB", img.size, (255, 40, 40))
+                img.paste(red, (0, 0), mask.point(lambda v: 210 if v else 0))
+                canvas.paste(img, (x0, 34))
+            dr = ImageDraw.Draw(canvas)
+            f = INDEX_HALF / half                     # the box the index actually counts
+            a, b = int(size * (1 - f) / 2), int(size * (1 + f) / 2)
+            for x0 in (0, size + 12):
+                dr.rectangle([x0 + a, 34 + a, x0 + b, 34 + b], outline=(255, 215, 0), width=1)
+            km = half * 2 * 111
+            dr.text((6, 4), f"{name} · {d} · {int(hot.sum())} hot pixels (red) · cloud {it.properties['eo:cloud_cover']:.0f}%", fill=(235, 235, 235))
+            dr.text((6, 18), f"left: natural colour   right: short-wave infrared   image {km:.1f} km wide · yellow = area counted", fill=(160, 160, 165))
+            out = out or (DIR / "images" / f"{_site_path(name).stem}.png")
+            out.parent.mkdir(parents=True, exist_ok=True)
+            canvas.save(out, optimize=True)
+            return {"day": d, "hot": int(hot.sum()), "path": str(out), "cloud": it.properties["eo:cloud_cover"]}
+    return None
 
 if __name__ == "__main__":
     import sys
