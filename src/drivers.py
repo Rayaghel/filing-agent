@@ -36,7 +36,7 @@ DRIVERS = {
 }
 
 COMMODITY_DRIVERS = {
-    "copper": ["dollar", "china_imports", "us_industry", "oil", "vix", "real_yield"],
+    "copper": ["dollar", "china_imports", "us_industry", "oil", "vix", "real_yield", "lme_stocks"],
     "gold": ["real_yield", "dollar", "inflation_exp", "vix", "oil"],
 }
 
@@ -48,6 +48,7 @@ WHY = {
         "oil": "Energy is a big mining cost and a gauge of overall commodity demand.",
         "vix": "When markets are fearful, investors sell cyclical assets like copper.",
         "real_yield": "Higher real rates raise the cost of holding inventory and slow growth.",
+        "lme_stocks": "Metal sitting in exchange warehouses: rising stocks signal a looser market, falling stocks a tighter one.",
     },
     "gold": {
         "real_yield": "Gold pays no interest; when inflation-adjusted bond yields rise, gold becomes less attractive.",

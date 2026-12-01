@@ -64,8 +64,10 @@ def run_pipeline() -> bool:
 
 
 def run_documents() -> bool:
-    """Fetch new filings and extract their operations events (incremental)."""
-    return _run("documents", ["src.documents"])
+    """Fetch new filings and extract their operations events (incremental), then supply data."""
+    ok = _run("documents", ["src.documents"])
+    _run("supply", ["src.supply"] + ([] if LLM_API_KEY else ["--no-llm"]))
+    return ok
 
 
 def run_backtest() -> bool:

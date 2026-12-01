@@ -202,6 +202,11 @@ def time_travel_ai(key: str, months_back: int):
     return time_travel(key, months_back)
 
 
+@app.get("/api/supply/copper")
+def supply_copper():
+    return _read(PROCESSED_DIR / "supply" / "copper_summary.json")
+
+
 @app.get("/api/glossary")
 def get_glossary():
     return glossary.as_dict()

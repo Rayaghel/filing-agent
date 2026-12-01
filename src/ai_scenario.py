@@ -21,6 +21,7 @@ CACHE = PROCESSED_DIR / "ai_scenario"
 RANGES = {
     "dollar": (-0.30, 0.30), "china_imports": (-0.30, 0.30), "us_industry": (-0.30, 0.30),
     "oil": (-0.30, 0.30), "vix": (-15.0, 30.0), "real_yield": (-2.0, 2.0), "inflation_exp": (-2.0, 2.0),
+    "lme_stocks": (-0.50, 0.50),
     "other": (-0.30, 0.30),
 }
 

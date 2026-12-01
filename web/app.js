@@ -869,6 +869,7 @@ async function renderCommodity(key) {
         </div>
       </div>
     </section>
+    ${d.key === "copper" ? `<section class="card" id="supplyCard"><div class="skeleton">Loading supply &amp; demand…</div></section>` : ""}
     ${d.drivers && d.drivers.drivers ? `<section class="card" id="trustCard"><div class="skeleton">Loading forecast track record…</div></section>` : ""}
     ${d.drivers && d.drivers.drivers ? driversCards(d, dp) : `<section class="card"><div class="callout">Driver analysis (dollar, rates, China demand) is available for copper and gold so far.</div></section>`}`;
 
@@ -907,6 +908,7 @@ async function renderCommodity(key) {
   });
   setupTimeTravel(key, dp);
   if (d.drivers && d.drivers.drivers) { setupDrivers(d, dp); loadTrust(d, dp); }
+  if (d.key === "copper") loadSupply();
 }
 
 /* ---------------- drivers & scenarios ---------------- */
@@ -1042,6 +1044,51 @@ function setupDrivers(d, dp) {
     run();
   });
   run();
+}
+
+/* ---------------- copper supply & demand ---------------- */
+async function loadSupply() {
+  const box = $("#supplyCard");
+  if (!box) return;
+  let S;
+  try { S = await api("/api/supply/copper"); } catch (e) {
+    box.innerHTML = `<div class="muted small">Supply data isn't available yet (it loads with the daily refresh).</div>`; return;
+  }
+  const I = S.icsg || [], last = I[I.length - 1];
+  const kt = (v) => (v === null || v === undefined ? "—" : `${v > 0 ? "+" : ""}${num(v, 0)} kt`);
+  const lmeLast = S.lme.values.at(-1), lmeYear = S.lme.values[Math.max(0, S.lme.values.length - 253)];
+  box.innerHTML = `
+    <div class="card-head"><div><h2>Supply &amp; demand</h2>
+      <p class="muted small">Free data the industry watches: warehouse stocks at the exchanges and the International Copper Study Group's monthly world balance.</p></div></div>
+    <div class="grid grid-4" style="margin-bottom:16px">
+      ${stat("LME stocks", `${num(lmeLast / 1000, 0)} kt`, `${lmeLast >= lmeYear ? "+" : ""}${pct(lmeLast / lmeYear - 1, 0)} vs a year ago · ${S.lme.dates.at(-1)}`)}
+      ${last ? stat("World balance (ICSG)", kt(last.ytd_balance_kt), `Jan–${["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][+last.data_month.slice(5) - 1]} ${last.data_month.slice(0, 4)} · same period last year ${kt(last.prev_year_ytd_balance_kt)}`) : ""}
+      ${last ? stat("Mine production", `${last.mine_production_yoy_pct > 0 ? "+" : ""}${last.mine_production_yoy_pct ?? "—"}%`, "year to date vs last year") : ""}
+      ${last ? stat("Refined usage", `${last.usage_yoy_pct > 0 ? "+" : ""}${last.usage_yoy_pct ?? "—"}%`, `China ${last.china_usage_yoy_pct ?? "—"}%`) : ""}
+    </div>
+    <div class="grid grid-2">
+      <div><h3>Exchange warehouse stocks (thousand tonnes)</h3><div class="chart" id="stocksChart" style="height:260px"></div></div>
+      <div><h3>ICSG monthly releases</h3>
+        <div class="table-wrap" style="max-height:300px;overflow:auto"><table class="data"><thead><tr><th>Data to</th><th>YTD balance</th><th>Last year</th><th>Single month</th><th>Exchange stocks</th></tr></thead><tbody>
+        ${I.slice().reverse().map((r) => `<tr><td><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.data_month)}</a></td>
+          <td class="${r.ytd_balance_kt < 0 ? "neg" : ""}">${kt(r.ytd_balance_kt)}</td><td>${kt(r.prev_year_ytd_balance_kt)}</td>
+          <td>${kt(r.month_balance_kt)}</td><td>${r.exchange_stocks_t ? num(r.exchange_stocks_t / 1000, 0) + " kt" : "—"}</td></tr>`).join("")}
+        </tbody></table></div>
+        <p class="xs muted">Positive = surplus (more refined copper produced than used). ${last && last.evidence ? `Latest: “${esc(last.evidence)}”` : ""}</p>
+      </div>
+    </div>
+    <ul class="list xs muted" style="margin-top:8px">${(S.notes || []).map((n) => `<li>${esc(n)}</li>`).join("")}</ul>`;
+  const toMonthly = (o) => { const m = {}; o.dates.forEach((d, i) => { m[d.slice(0, 7)] = o.values[i]; }); return m; };
+  const L = toMonthly(S.lme), Sh = toMonthly(S.shfe);
+  const months = Object.keys(L).filter((m) => m >= "2015-01").sort();
+  baseChart($("#stocksChart"), {
+    tooltip: { valueFormatter: (v) => (v === null || v === undefined ? "—" : num(v, 0) + " kt") },
+    xAxis: { type: "category", data: months }, yAxis: { type: "value", axisLabel: { formatter: "{value}" } },
+    series: [
+      { name: "LME", type: "line", data: months.map((m) => +(L[m] / 1000).toFixed(1)), showSymbol: false, color: series(1), lineStyle: { width: 2 } },
+      { name: "Shanghai (SHFE)", type: "line", data: months.map((m) => (Sh[m] ? +(Sh[m] / 1000).toFixed(1) : null)), showSymbol: false, color: series(2), lineStyle: { width: 2 } },
+    ],
+  });
 }
 
 /** Show the current scenario's 12-month price as a point on the forecast chart. */

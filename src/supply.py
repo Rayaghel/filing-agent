@@ -21,6 +21,16 @@ from src import http
 from src.config import PROCESSED_DIR
 
 DIR = PROCESSED_DIR / "supply"
+SEED = Path(__file__).resolve().parent.parent / "seed" / "supply"   # history shipped with the code
+
+
+def _seed() -> None:
+    """On a fresh server, start from the shipped history instead of re-scanning ICSG / SHFE."""
+    import shutil
+    DIR.mkdir(parents=True, exist_ok=True)
+    for name in ("icsg_ids.json", "icsg.json", "shfe_copper.json"):
+        if not (DIR / name).exists() and (SEED / name).exists():
+            shutil.copy(SEED / name, DIR / name)
 UA = {"User-Agent": "filing-agent/0.1 (copper market research)"}
 MONTHS = {m: i for i, m in enumerate(["january", "february", "march", "april", "may", "june", "july", "august",
                                       "september", "october", "november", "december"], 1)}
@@ -60,13 +70,16 @@ def lme_stocks(start_year: int = 2008) -> dict:
 SHFE_URL = "https://www.shfe.com.cn/data/tradedata/future/weeklydata/{d}weeklystock.dat"
 
 
-def shfe_stocks(start: date = date(2015, 1, 2)) -> dict:
+def shfe_stocks(start: date = date(2015, 1, 2), fetch: bool = True) -> dict:
     """Weekly SHFE copper warehouse stocks (tonnes, all warehouses). Available 2015 -> Oct 2025;
     SHFE moved its files after that, so recent weeks are missing for now."""
     cache = DIR / "shfe_copper.json"
     DIR.mkdir(parents=True, exist_ok=True)
     have = json.loads(cache.read_text()) if cache.exists() else {}
     misses = set(have.pop("_missing", []))
+    if not fetch:
+        ds = sorted(have)
+        return {"dates": ds, "values": [have[x] for x in ds], "unit": "t", "source": "SHFE weekly stocks report"}
     d = start
     while d.weekday() != 4:            # Fridays
         d += timedelta(days=1)
@@ -221,8 +234,9 @@ def copper_monthly() -> dict:
     the combined series uses LME plus the last SHFE level (flagged).
     icsg_*: as published for that data month (released ~2 months later).
     """
+    _seed()
     lme = _month_end(lme_stocks())
-    shfe = _month_end(shfe_stocks()) if (DIR / "shfe_copper.json").exists() else {}
+    shfe = _month_end(shfe_stocks(fetch=False)) if (DIR / "shfe_copper.json").exists() else {}
     months = sorted(lme)
     last_shfe = None
     rows = {}
@@ -255,3 +269,66 @@ def copper_monthly() -> dict:
             "icsg_usage_yoy": r.get("usage_yoy_pct"), "icsg_exchange_stocks_t": r.get("exchange_stocks_t")})
         prev = r
     return dict(sorted(rows.items()))
+
+
+def icsg_discover_new(ahead: int = 80) -> int:
+    """Look for new ICSG uploads just above the highest known file ID (polite: ~1 request/second)."""
+    import urllib.parse
+    ids = json.loads(ICSG_IDS.read_text()) if ICSG_IDS.exists() else {}
+    top = max((int(k) for k, v in ids.items() if v), default=9434)
+    found = 0
+    for i in range(top + 1, top + ahead + 1):
+        if str(i) in ids and ids[str(i)]:
+            continue
+        try:
+            r = requests.head(f"https://icsg.org/?wpdmdl={i}", headers=UA, allow_redirects=True, timeout=20)
+            m = re.search(r'filename="([^"]+)"', r.headers.get("content-disposition", ""))
+            name = urllib.parse.unquote(m.group(1)) if m and r.headers.get("content-type", "").startswith("application/pdf") else ""
+            if name:
+                ids[str(i)] = name
+                found += 1
+        except Exception:
+            pass
+        time.sleep(1.0)
+    DIR.mkdir(parents=True, exist_ok=True)
+    ICSG_IDS.write_text(json.dumps(ids))
+    return found
+
+
+def refresh(use_llm: bool = True) -> dict:
+    """Daily: update stocks; look for and read new ICSG releases; write the copper supply summary."""
+    _seed()
+    lme = lme_stocks()
+    shfe = shfe_stocks()
+    try:
+        icsg_discover_new()
+    except Exception as e:
+        print(f"  icsg discover failed: {e}")
+    recs = icsg_update(use_llm=use_llm)
+    panel = copper_monthly()
+    summary = {
+        "updated": date.today().isoformat(),
+        "lme": {"dates": lme["dates"], "values": lme["values"]},
+        "shfe": {"dates": shfe["dates"], "values": shfe["values"]},
+        "icsg": [{k: r.get(k) for k in ("released", "data_month", "ytd_months", "ytd_balance_kt",
+                                        "prev_year_ytd_balance_kt", "ytd_balance_bonded_adjusted_kt",
+                                        "month_balance_kt", "mine_production_yoy_pct", "refined_production_yoy_pct",
+                                        "usage_yoy_pct", "china_usage_yoy_pct", "exchange_stocks_t", "evidence")}
+                 | {"url": f"https://icsg.org/?wpdmdl={r['id']}"} for r in recs[-24:]],
+        "notes": [
+            "LME stocks: daily via westmetall.com. Shanghai (SHFE): weekly, available to Nov 2025 "
+            "(the exchange moved its files after that).",
+            "ICSG data is published about two months after the month it describes.",
+            "Tested 2015-2026: none of these signals predicted copper's next 3, 6 or 12 months with statistical "
+            "confidence. They help explain moves (adding LME stocks raised the share of monthly moves explained "
+            "from 23% to 30%) rather than forecast them.",
+        ],
+    }
+    (DIR / "copper_summary.json").write_text(json.dumps(summary))
+    return {"lme_days": len(lme["dates"]), "shfe_weeks": len(shfe["dates"]), "icsg_releases": len(recs),
+            "panel_months": len(panel)}
+
+
+if __name__ == "__main__":
+    import sys
+    print(refresh(use_llm="--no-llm" not in sys.argv))
