@@ -91,6 +91,8 @@ def _data_outdated() -> bool:
 
 def _loop():
     _load()
+    if not (PROCESSED_DIR / "supply" / "copper_summary.json").exists():
+        _run("supply", ["src.supply"] + ([] if LLM_API_KEY else ["--no-llm"]))
     if _data_outdated():
         run_pipeline()
     if not (state.get("last_documents") or ""):

@@ -22,7 +22,7 @@ from src.universe import COMMODITIES, company_list
 
 # Bump when a code change needs the data rebuilt (new fields the UI relies on).
 # The hosted app rebuilds automatically on start-up when the stored version differs.
-DATA_VERSION = 4   # 4: commodity drivers, scenarios, AI pick
+DATA_VERSION = 5   # 5: LME stocks in copper drivers (4: drivers, scenarios, AI pick)
 
 COMPANY_DIR = PROCESSED_DIR / "companies"
 COMMODITY_DIR = PROCESSED_DIR / "commodities"
