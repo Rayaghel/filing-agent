@@ -20,3 +20,6 @@ pandas==3.0.5
 scipy==1.18.1
 statsmodels==0.15.0
 httpx==0.29.0
+rasterio==1.5.2
+pystac-client==0.9.1
+planetary-computer==1.0.0

@@ -869,7 +869,8 @@ async function renderCommodity(key) {
         </div>
       </div>
     </section>
-    ${d.key === "copper" ? `<section class="card" id="supplyCard"><div class="skeleton">Loading supply &amp; demand…</div></section>` : ""}
+    ${d.key === "copper" ? `<section class="card" id="supplyCard"><div class="skeleton">Loading supply &amp; demand…</div></section>
+    <section class="card" id="smelterCard"><div class="skeleton">Loading smelter satellite index…</div></section>` : ""}
     ${d.drivers && d.drivers.drivers ? `<section class="card" id="trustCard"><div class="skeleton">Loading forecast track record…</div></section>` : ""}
     ${d.drivers && d.drivers.drivers ? driversCards(d, dp) : `<section class="card"><div class="callout">Driver analysis (dollar, rates, China demand) is available for copper and gold so far.</div></section>`}`;
 
@@ -908,7 +909,7 @@ async function renderCommodity(key) {
   });
   setupTimeTravel(key, dp);
   if (d.drivers && d.drivers.drivers) { setupDrivers(d, dp); loadTrust(d, dp); }
-  if (d.key === "copper") loadSupply();
+  if (d.key === "copper") { loadSupply(); loadSmelters(); }
 }
 
 /* ---------------- drivers & scenarios ---------------- */
@@ -1088,6 +1089,70 @@ async function loadSupply() {
       { name: "LME", type: "line", data: months.map((m) => +(L[m] / 1000).toFixed(1)), showSymbol: false, color: series(1), lineStyle: { width: 2 } },
       { name: "Shanghai (SHFE)", type: "line", data: months.map((m) => (Sh[m] ? +(Sh[m] / 1000).toFixed(1) : null)), showSymbol: false, color: series(2), lineStyle: { width: 2 } },
     ],
+  });
+}
+
+
+/* ---------------- smelter heat from satellites ---------------- */
+async function loadSmelters() {
+  const box = $("#smelterCard");
+  if (!box) return;
+  let S;
+  try { S = await api("/api/supply/smelters"); } catch (e) {
+    box.innerHTML = `<div class="muted small">The smelter satellite index isn't built on this server yet (it builds with the daily refresh).</div>`; return;
+  }
+  const M = S.months, W = S.world;
+  const lastI = W.map((v, i) => (v === null ? -1 : i)).filter((i) => i >= 0).pop();
+  const yearAgo = lastI >= 12 ? W[lastI - 12] : null;
+  const checks = S.checks || [], passed = checks.filter((c) => c.passed === true).length, tested = checks.filter((c) => c.passed !== null).length;
+  const T = S.icsg_test || {};
+  const pctTxt = (v) => (v === null || v === undefined ? "—" : `${num(v, 0)}%`);
+  const recent = (st) => { const v = st.pct_3m.filter((x) => x !== null); return v.length ? v[v.length - 1] : null; };
+  box.innerHTML = `
+    <div class="card-head"><div><h2>Smelter heat from satellites <span class="badge">pilot</span></h2>
+      <p class="muted small">Free Sentinel-2 images (European Space Agency) of ${S.sites.length} big copper smelters outside China. Furnaces and molten slag are hot enough to light up the short-wave infrared bands; we count those "hot pixels" in each clear image, month by month.
+</p>
+      <p class="xs muted">100% = the smelter's own normal level (its busier months since 2019). It's a heat proxy, not tonnes: clouds, 20 m pixels and one look every few days make single months noisy, so lines are 3-month averages.</p></div></div>
+    <div class="grid grid-4" style="margin-bottom:16px">
+      ${stat("Activity index", pctTxt(W[lastI]), `capacity-weighted · ${M[lastI] || "—"}`)}
+      ${stat("vs a year ago", yearAgo ? `${W[lastI] - yearAgo > 0 ? "+" : ""}${num(W[lastI] - yearAgo, 0)} pts` : "—", yearAgo ? `${pctTxt(yearAgo)} in ${M[lastI - 12]}` : "")}
+      ${stat("Known events seen", `${passed} of ${tested}`, "closures & start-ups the index should catch")}
+      ${stat("Tracks ICSG output?", T.spearman === undefined ? "—" : `ρ = ${T.spearman}`, T.n ? `${T.n} months vs ICSG refined growth${T.p_naive !== undefined ? ` · p≈${T.p_naive} (overlapping, optimistic)` : ""}` : "not enough overlap yet")}
+    </div>
+    <div class="grid grid-2">
+      <div><h3>Activity, % of normal (3-month average)</h3><div class="chart" id="smeltChart" style="height:280px"></div></div>
+      <div><h3>Does it see what really happened?</h3>
+        <div class="table-wrap"><table class="data"><thead><tr><th>Smelter</th><th>Event</th><th>Hot pixels before → after</th><th></th></tr></thead><tbody>
+        ${checks.map((c) => `<tr><td>${esc(c.smelter)}</td><td class="small">${esc(c.event)}</td>
+          <td>${c.before_hot ?? "—"} → ${c.after_hot ?? "—"}</td>
+          <td>${c.passed === true ? `<span class="badge good">seen</span>` : c.passed === false ? `<span class="badge bad">missed</span>` : `<span class="badge">info</span>`}</td></tr>`).join("")}
+        </tbody></table></div>
+        <p class="xs muted">Average hot pixels per clear image in the months before and after. "Seen" = activity fell by more than half (closures) or clearly appeared (start-ups).</p>
+      </div>
+    </div>
+    <h3 style="margin-top:16px">By smelter</h3>
+    <div class="table-wrap" style="max-height:340px;overflow:auto"><table class="data"><thead><tr><th>Smelter</th><th>Owner</th><th>Country</th><th>Capacity</th><th>Latest (3m)</th><th>Trend</th></tr></thead><tbody>
+      ${S.sites.slice().sort((a, b) => b.capacity_kt - a.capacity_kt).map((st, i) => `<tr><td>${esc(st.name)}${st.note ? `<div class="xs muted">${esc(st.note)}</div>` : ""}</td><td class="small">${esc(st.owner)}</td><td>${esc(st.country)}</td>
+        <td>${num(st.capacity_kt, 0)} kt</td><td class="${(recent(st) ?? 100) < 50 ? "neg" : ""}">${pctTxt(recent(st))}</td>
+        <td><div class="spark" data-site="${esc(st.name)}" style="height:28px;width:140px"></div></td></tr>`).join("")}
+    </tbody></table></div>
+    <p class="xs muted" style="margin-top:8px">Imagery: Copernicus Sentinel-2 L2A via Microsoft Planetary Computer. Capacities are approximate. Chinese smelters (about half the world's output) aren't covered yet beyond Guixi.</p>`;
+  const countries = Object.keys(S.countries).slice(0, 4);
+  baseChart($("#smeltChart"), {
+    tooltip: { valueFormatter: (v) => (v === null || v === undefined ? "—" : num(v, 0) + "%") },
+    xAxis: { type: "category", data: M }, yAxis: { type: "value", axisLabel: { formatter: "{value}%" } },
+    series: [
+      { name: "All smelters", type: "line", data: W, showSymbol: false, color: css("--text-primary"), lineStyle: { width: 2.5 } },
+      ...countries.map((c, i) => ({ name: c, type: "line", data: S.countries[c], showSymbol: false, color: series(i + 1), lineStyle: { width: 1.5 } })),
+    ],
+  });
+  const byName = Object.fromEntries(S.sites.map((st) => [st.name, st]));
+  document.querySelectorAll("#smelterCard .spark").forEach((el) => {
+    const st = byName[el.dataset.site];
+    if (!st || !window.echarts) return;
+    echarts.init(el).setOption({ animation: false, grid: { left: 0, right: 0, top: 2, bottom: 2 },
+      xAxis: { type: "category", show: false, data: M }, yAxis: { type: "value", show: false, min: 0, max: 200 },
+      series: [{ type: "line", data: st.pct_3m, showSymbol: false, connectNulls: true, color: series(1), lineStyle: { width: 1.5 }, silent: true }] });
   });
 }
 

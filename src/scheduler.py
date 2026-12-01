@@ -67,6 +67,7 @@ def run_documents() -> bool:
     """Fetch new filings and extract their operations events (incremental), then supply data."""
     ok = _run("documents", ["src.documents"])
     _run("supply", ["src.supply"] + ([] if LLM_API_KEY else ["--no-llm"]))
+    _run("smelters", ["src.smelters"])       # satellite heat: only the current month is re-read
     return ok
 
 
@@ -93,6 +94,8 @@ def _loop():
     _load()
     if not (PROCESSED_DIR / "supply" / "copper_summary.json").exists():
         _run("supply", ["src.supply"] + ([] if LLM_API_KEY else ["--no-llm"]))
+    if not (PROCESSED_DIR / "smelters" / "summary.json").exists():
+        _run("smelters", ["src.smelters"])
     if _data_outdated():
         run_pipeline()
     if not (state.get("last_documents") or ""):

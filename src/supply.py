@@ -266,7 +266,8 @@ def copper_monthly() -> dict:
         rows.setdefault(m, {}).update({
             "icsg_ytd_balance_kt": r["ytd_balance_kt"], "icsg_month_balance_kt": month_bal,
             "icsg_released": r["released"], "icsg_mine_yoy": r.get("mine_production_yoy_pct"),
-            "icsg_usage_yoy": r.get("usage_yoy_pct"), "icsg_exchange_stocks_t": r.get("exchange_stocks_t")})
+            "icsg_usage_yoy": r.get("usage_yoy_pct"), "icsg_refined_yoy": r.get("refined_production_yoy_pct"),
+            "icsg_exchange_stocks_t": r.get("exchange_stocks_t")})
         prev = r
     return dict(sorted(rows.items()))
 

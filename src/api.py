@@ -207,6 +207,11 @@ def supply_copper():
     return _read(PROCESSED_DIR / "supply" / "copper_summary.json")
 
 
+@app.get("/api/supply/smelters")
+def supply_smelters():
+    return _read(PROCESSED_DIR / "smelters" / "summary.json")
+
+
 @app.get("/api/glossary")
 def get_glossary():
     return glossary.as_dict()
