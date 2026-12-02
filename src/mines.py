@@ -19,7 +19,7 @@ import json
 import os
 import shutil
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -252,10 +252,11 @@ def build(workers: int = 8) -> int:
 
     done = 0
     with ThreadPoolExecutor(max_workers=workers) as ex:
-        for m, out in ex.map(work, jobs):
+        for fut in as_completed([ex.submit(work, j) for j in jobs]):
+            m, out = fut.result()
             data.setdefault(m, {}).update(out)
             done += 1
-            if done % 10 == 0:
+            if done % 3 == 0:
                 cache_p.write_text(json.dumps(data, sort_keys=True))
                 print(f"  {done}/{len(jobs)} months", flush=True)
     cache_p.write_text(json.dumps(data, sort_keys=True))
