@@ -19,7 +19,7 @@ import json
 import os
 import shutil
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -215,6 +215,22 @@ def _seed():
                 shutil.copy(p, DIR / p.name)
 
 
+_PROC_SESSION = None
+
+
+def _tile_job(job):
+    """One (month, tile) read, run in a worker process."""
+    global _PROC_SESSION
+    m, tk, url, pts = job
+    if _PROC_SESSION is None:
+        _PROC_SESSION = _session()
+    try:
+        return m, _read_tile(url, pts, _PROC_SESSION)
+    except Exception as e:
+        print(f"  {m} {tk} failed: {e}", flush=True)
+        return m, {}
+
+
 def build(workers: int = 8) -> int:
     """Fetch every month not yet stored (and re-check months missing any mine). Returns months fetched."""
     _seed()
@@ -223,42 +239,44 @@ def build(workers: int = 8) -> int:
     data = json.loads(cache_p.read_text()) if cache_p.exists() else {}
     mines = {m["name"]: (m["lat"], m["lon"]) for m in mine_list()}
     jobs = []
-    for y in range(START_YEAR, date.today().year + 1):
-        folders = _get_json(f"{BASE}/{y}.json", s) or []
-        for f in folders:
-            m = _month_of(y, f["name"])
+    today = date.today()
+    for y in range(START_YEAR, today.year + 1):   # monthly folders are named by day-of-year of the 1st
+        for mo in range(1, 13):
+            d = date(y, mo, 1)
+            if (today - d).days < 35:              # NASA posts a month ~4-6 weeks after it ends
+                break
+            m = d.isoformat()[:7]
             missing = [n for n in mines if n not in data.get(m, {})]
             if missing:
-                jobs.append((y, f["name"], m, missing))
+                jobs.append((y, f"{d.timetuple().tm_yday:03d}", m, missing))
 
-    def work(job):
+    def listing(job):                        # month folder -> tile files (cheap JSON)
         y, doy, m, names = job
-        files = _get_json(f"{BASE}/{y}/{doy}.json", s) or []
-        by_tile = {}
-        for n in names:
-            hh, vv = tile_of(*mines[n])
-            by_tile.setdefault(f".h{hh:02d}v{vv:02d}.", {})[n] = mines[n]
-        out = {}
-        for t, pts in by_tile.items():
-            f = next((x for x in files if t in x["name"]), None)
-            if not f:
-                out.update({n: None for n in pts})          # no tile (ocean/no data): don't retry forever
-                continue
-            try:
-                out.update(_read_tile(f["downloadsLink"], pts, s))
-            except Exception as e:
-                print(f"  {m} {t} failed: {e}", flush=True)
-        return m, out
+        return m, names, _get_json(f"{BASE}/{y}/{doy}.json", s) or []
 
-    done = 0
-    with ThreadPoolExecutor(max_workers=workers) as ex:
-        for fut in as_completed([ex.submit(work, j) for j in jobs]):
+    tile_jobs = []                           # one job per (month, tile): spreads the slow reads evenly
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        for m, names, files in ex.map(listing, jobs):
+            by_tile = {}
+            for n in names:
+                hh, vv = tile_of(*mines[n])
+                by_tile.setdefault(f".h{hh:02d}v{vv:02d}.", {})[n] = mines[n]
+            for tk, pts in by_tile.items():
+                f = next((x for x in files if tk in x["name"]), None)
+                if f:
+                    tile_jobs.append((m, tk, f["downloadsLink"], pts))
+                elif files:                  # month listed but no such tile: don't retry forever
+                    data.setdefault(m, {}).update({n: None for n in pts})
+
+    done = 0                                 # processes, not threads: h5py serialises on a global lock
+    with ProcessPoolExecutor(max_workers=workers) as ex:
+        for fut in as_completed([ex.submit(_tile_job, j) for j in tile_jobs]):
             m, out = fut.result()
             data.setdefault(m, {}).update(out)
             done += 1
-            if done % 3 == 0:
+            if done % 20 == 0:
                 cache_p.write_text(json.dumps(data, sort_keys=True))
-                print(f"  {done}/{len(jobs)} months", flush=True)
+                print(f"  {done}/{len(tile_jobs)} tiles", flush=True)
     cache_p.write_text(json.dumps(data, sort_keys=True))
     return len(jobs)
 
