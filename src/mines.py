@@ -94,8 +94,15 @@ class RangeFile(io.RawIOBase):
 
     def __init__(self, url, session, block=256 * 1024):
         self.url, self.s, self.block, self.pos, self.cache = url, session, block, 0, {}
-        r = self.s.get(url, headers={"Range": "bytes=0-0"}, timeout=60, allow_redirects=True)
-        if r.status_code not in (200, 206) or "Content-Range" not in r.headers:
+        for k in range(5):                   # LAADS gives transient 502/503s under load
+            try:
+                r = self.s.get(url, headers={"Range": "bytes=0-0"}, timeout=60, allow_redirects=True)
+            except requests.RequestException:
+                r = None
+            if r is not None and r.status_code < 500:
+                break
+            time.sleep(5 * (k + 1))
+        if r is None or r.status_code not in (200, 206) or "Content-Range" not in r.headers:
             raise RuntimeError(f"NASA download refused ({r.status_code}); is the Earthdata token set?")
         self.size = int(r.headers["Content-Range"].split("/")[1])
 
