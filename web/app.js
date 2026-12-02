@@ -1108,7 +1108,7 @@ async function loadSites(d) {
   const M = r.sites[0].months;
   box.innerHTML = `
     <div class="card-head"><div><h2>Sites at night, from space <span class="badge">pilot</span></h2>
-      <p class="muted small">A working mine lights its pit, plant and camp all night; a stopped one goes dark. NASA's VIIRS satellite measures this every month (~500 m pixels, ~11 km box around each site). 100% = the site's normal of the previous year.</p></div></div>
+      <p class="muted small">A working mine lights its pit, plant and camp all night; a stopped one goes dark. NASA's VIIRS satellite measures this every month (~500 m pixels, ~11 km box around each site). 100% = the site's normal for that time of year (same season in the previous 3 years, so snow and summer twilight don't count as slowdowns).</p></div></div>
     <div class="table-wrap"><table class="data"><thead><tr><th>Site</th><th>Status</th><th>Last 3 months</th><th>vs a year ago</th><th>Night light since 2019</th></tr></thead><tbody>
     ${r.sites.map((s) => `<tr><td>${esc(s.name)}<div class="xs muted">${esc(s.country)} · ${esc(s.kind)}${s.note ? ` · ${esc(s.note)}` : ""}</div></td>
       <td>${badge(s)}<div class="xs muted">${esc(s.why)}</div></td>
@@ -1116,7 +1116,7 @@ async function loadSites(d) {
       <td class="${(s.yoy_pct ?? 0) < -20 ? "neg" : ""}">${s.yoy_pct === null || s.yoy_pct === undefined ? "—" : (s.yoy_pct > 0 ? "+" : "") + num(s.yoy_pct, 0) + "%"}</td>
       <td><div class="spark" data-site="${esc(s.name)}" style="height:34px;width:180px"></div></td></tr>`).join("")}
     </tbody></table></div>
-    <p class="xs muted" style="margin-top:8px">Tested on known events: it caught Cobre Panamá's 2023 shutdown (lights −85%) and the 2022 Las Bambas blockade (≈ −25%), but not Peñasquito's 2023 strike (lights stayed on). So a dark site is worth checking; a lit site doesn't prove full production. Months appear about 4–6 weeks after they end. Source: NASA Black Marble (VNP46A3).</p>`;
+    <p class="xs muted" style="margin-top:8px">Tested on 5 known events: it caught Cobre Panamá's 2023 shutdown (lights −76%) and the 2022 Las Bambas blockade (−25%), but missed Peñasquito's 2023 strike, Çöpler's 2024 landslide and Grasberg's 2025 mud rush (lights stayed on: camps, plants and rescue work keep burning). So a dark site is worth checking; a lit site doesn't prove full production. Months appear about 4–6 weeks after they end. Source: NASA Black Marble (VNP46A3).</p>`;
   const by = Object.fromEntries(r.sites.map((s) => [s.name, s]));
   box.querySelectorAll(".spark").forEach((el) => {
     const s = by[el.dataset.site];

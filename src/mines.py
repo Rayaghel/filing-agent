@@ -84,6 +84,8 @@ EVENTS = [
      "after": ("2023-06", "2023-09"), "expect": "down"},
     {"mine": "Çöpler", "event": "Heap-leach landslide, Feb 2024 (rescue work kept the site lit)",
      "before": ("2022-03", "2024-01"), "after": ("2024-03", "2024-12"), "expect": "down"},
+    {"mine": "Grasberg", "event": "Underground mud rush halts Grasberg Block Cave, Sep 2025",
+     "before": ("2025-03", "2025-08"), "after": ("2025-10", "2026-03"), "expect": "down"},
 ]
 
 
@@ -289,7 +291,7 @@ def _mean(xs):
 
 
 def summary() -> dict:
-    """Per mine: monthly light, % of its trailing normal, status; plus event checks."""
+    """Per mine: monthly light, % of its same-season normal, status; plus event checks."""
     _seed()
     p = DIR / "nightlights.json"
     data = json.loads(p.read_text()) if p.exists() else {}
@@ -297,11 +299,13 @@ def summary() -> dict:
     sites = []
     for m in mine_list():
         raw = [(data.get(mo, {}).get(m["name"]) or {}).get("sum") for mo in months]
-        # Normal = median of the 12 months ending 3 months ago (so a fresh drop doesn't hide itself)
+        # Normal = the same season in the previous 3 years (that month +-1), so snow and
+        # summer twilight at high latitudes don't look like slowdowns
         pct = []
         for i in range(len(months)):
-            ref = [v for v in raw[max(0, i - 15): max(0, i - 3)] if v is not None]
-            base = float(np.median(ref)) if len(ref) >= 6 else None
+            ref = [raw[j] for k in (12, 24, 36) for j in (i - k - 1, i - k, i - k + 1)
+                   if 0 <= j < len(raw) and raw[j] is not None]
+            base = float(np.median(ref)) if len(ref) >= 3 else None
             pct.append(None if (raw[i] is None or not base) else round(raw[i] / base * 100, 1))
         pct3 = [None] * len(pct)
         for i in range(len(pct)):
@@ -321,6 +325,15 @@ def summary() -> dict:
             st, why = "lower", f"Night light at {cur:.0f}% of its normal over the last 3 months."
         else:
             st, why = "normal", f"Night light at {cur:.0f}% of its normal."
+        # level vs the site's whole 2019+ history: catches a long stoppage that the
+        # same-season normal has already absorbed (and a restart still short of full)
+        long_run = None
+        if visible and last_m:
+            i = months.index(last_m)
+            recent = _mean(raw[max(0, i - 2): i + 1])
+            long_run = round(recent / float(np.median(vals)) * 100) if recent else None
+            if long_run is not None and long_run < 75 and st in ("normal", "lower"):
+                why += f" Still only {long_run}% of its 2019-{months[-1][:4]} typical level."
         # also compare with the same months a year earlier (slow declines)
         yoy = None
         if last_m and len(months) > 15:
@@ -328,7 +341,8 @@ def summary() -> dict:
             a, b = _mean(raw[i - 2: i + 1]), _mean(raw[i - 14: i - 11])
             yoy = None if not (a and b) else round((a / b - 1) * 100, 1)
         sites.append({**m, "raw": raw, "pct": pct, "pct_3m": pct3, "status": st, "why": why,
-                      "visible": visible, "last_month": last_m, "yoy_pct": yoy})
+                      "visible": visible, "last_month": last_m, "yoy_pct": yoy,
+                      "long_run_pct": long_run})
     by = {s["name"]: s for s in sites}
     checks = []
     for e in EVENTS:
