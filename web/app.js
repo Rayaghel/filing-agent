@@ -398,6 +398,7 @@ async function renderCompany(ticker) {
     <section class="card" id="sitesCard" hidden></section>
 
     ${valuationCard(d, ccy)}
+    <section class="card" id="impliedCard" hidden></section>
 
     <section class="card" id="chatCard">
       <div class="card-head"><div><h2>Ask about ${esc(d.ticker)}</h2>
@@ -540,6 +541,7 @@ async function renderCompany(ticker) {
   setupChat(d);
   loadReports(d);
   loadSites(d);
+  loadImplied(d);
   if (!state.status.static) api("/api/holdings").then((h) => {
     const mine = h.holdings.filter((x) => x.ticker === d.ticker);
     if (mine.length && $("#heldBadge")) {
@@ -873,6 +875,7 @@ async function renderCommodity(key) {
         </div>
       </div>
     </section>
+    <section class="card" id="impliedTableCard" hidden></section>
     ${d.key === "copper" ? `<section class="card" id="supplyCard"><div class="skeleton">Loading supply &amp; demand…</div></section>
     <section class="card" id="smelterCard"><div class="skeleton">Loading smelter satellite index…</div></section>` : ""}
     ${d.drivers && d.drivers.drivers ? `<section class="card" id="trustCard"><div class="skeleton">Loading forecast track record…</div></section>` : ""}
@@ -915,6 +918,7 @@ async function renderCommodity(key) {
   setupTimeTravel(key, dp);
   if (d.drivers && d.drivers.drivers) { setupDrivers(d, dp); loadTrust(d, dp); }
   if (d.key === "copper") { loadSupply(); loadSmelters(); }
+  loadImpliedTable(key);
 }
 
 /* ---------------- drivers & scenarios ---------------- */
@@ -1129,6 +1133,76 @@ async function loadSites(d) {
       tooltip: { trigger: "axis", confine: true, valueFormatter: (v) => (v === null || v === undefined ? "—" : num(v, 0)) },
       series: [{ type: "line", data: s.raw, showSymbol: false, connectNulls: true, color: series(1), lineStyle: { width: 1.5 }, areaStyle: { opacity: 0.12 } }] });
   });
+}
+
+/* ---------------- implied commodity price (src/implied.py) ---------------- */
+const impPx = (v, ref) => (v === null || v === undefined ? "—" : "$" + num(v, (ref ?? v) > 100 ? 0 : 2));
+const impGap = (v) => (v === null || v === undefined ? "—" : `${v > 0 ? "+" : ""}${pct(v, 0)}`);
+
+async function loadImplied(d) {
+  const box = $("#impliedCard");
+  if (!box || state.status.static) return;
+  let r;
+  try { r = await api(`/api/company/${d.ticker}/implied`); } catch (e) { return; }
+  if (!r || !r.commodity) return;
+  box.hidden = false;
+  const name = (r.label || r.commodity).toLowerCase();
+  const head = `<div class="card-head"><div><h2>What ${esc(name)} price is in the share price?</h2>
+    <p class="muted small">The ${esc(name)} price at which ${esc(d.ticker)} would trade at a normal EV/EBITDA, with its other metals at today's prices. A rough model estimate, not a forecast.</p></div>
+    <span class="badge">model estimate</span></div>`;
+  if (!r.meaningful) {
+    box.innerHTML = `${head}<p class="small muted">Not meaningful for this company: ${esc(r.reason)}</p>`;
+    return;
+  }
+  const s = r.spot, row = (label, v, note) => `<tr><td>${label}</td><td>${impPx(v, s)}</td>
+    <td>${v && r.implied_price ? impGap(r.implied_price / v - 1) : "—"}</td><td class="xs muted">${note}</td></tr>`;
+  const alt = r.alt_own_short;
+  box.innerHTML = `${head}
+    <p style="margin:0 0 10px"><b>${esc(r.sentence)}</b></p>
+    <div class="table-wrap"><table class="data"><thead><tr><th>${esc(r.label)} (${esc(r.unit)})</th><th>Price</th><th>Implied vs this</th><th></th></tr></thead><tbody>
+      <tr><td><b>Implied by the share price</b></td><td><b>${impPx(r.implied_price, s)}</b></td><td>—</td>
+        <td class="xs muted">at ${mult(r.multiple_used)} EV/EBITDA (today ${mult(r.current_ev_to_ebitda)}); range ${impPx(r.implied_low, s)}–${impPx(r.implied_high, s)} for a multiple 20% higher / lower</td></tr>
+      ${row("Spot today", s, "latest price")}
+      ${row(term("long_run_price", "10-year average"), r.long_run_price, "inflation-adjusted to today's dollars")}
+      ${row("In trailing earnings", r.trailing_price, "average over the 12 months behind the reported EBITDA")}
+    </tbody></table></div>
+    <p class="small" style="margin:10px 0 0">${esc(r.reading)}</p>
+    ${alt ? `<p class="xs muted" style="margin:6px 0 0">Using its own ${alt.years} year-end(s) instead (median ${mult(alt.multiple)}), the answer would be ${impPx(alt.implied_price, s)}.</p>` : ""}
+    <p class="xs muted" style="margin:8px 0 0">How: EBITDA moves with the price in proportion to ${esc(name)}'s ~${pct(r.main_share)} share of revenue (costs and volumes fixed at trailing levels); solve for the price where EV ÷ EBITDA equals the chosen multiple. ${(r.caveats || []).map(esc).join(" ")}</p>`;
+}
+
+function impliedTestCard(t) {
+  const H = t.horizons || {};
+  return `<section class="card" id="impliedTestCard"><div class="card-head"><div><h2>Does "the market is pricing in a lower metal price" predict returns?</h2>
+    <p class="muted small">Each month, companies were ranked by how far their implied commodity price sat below or above that month's spot (rebuilt point-in-time), and the ranking was compared with what they returned next. A negative correlation would mean "priced for a fall" names did better. Rules "Implied ≥ 20% below / above spot" are in the tables above.</p></div></div>
+    <div class="table-wrap"><table class="data"><thead><tr><th>Horizon</th><th>Period</th><th>Months</th><th>Avg names</th><th>Mean rank correlation</th><th>Months negative</th><th>Naive t-stat</th></tr></thead><tbody>
+    ${Object.entries(H).map(([h, x]) => `<tr><td>${h} months</td><td class="xs">${x.series && x.series.length ? `${x.series[0].month} – ${x.series.at(-1).month}` : "—"}</td><td>${x.months}</td><td>${num(x.avg_names, 1)}</td><td>${num(x.mean_ic, 3)}</td>
+      <td>${pct(x.share_negative)}</td><td>${num(x.naive_t, 2)}</td></tr>`).join("")}
+    </tbody></table></div>
+    <p class="xs muted" style="margin:8px 0 0">${esc(t.label)}. Months overlap (a 12-month return starts every month), so the t-stat overstates significance; treat |correlation| below ~0.1 as no signal. The test only starts once enough companies have 4+ year-ends of their own EV/EBITDA history, so it covers a few years and one or two commodity cycles at most — and the sign flipped in some years.</p></section>`;
+}
+
+async function loadImpliedTable(key) {
+  const box = $("#impliedTableCard");
+  if (!box || state.status.static) return;
+  let r;
+  try { r = await api(`/api/implied?commodity=${encodeURIComponent(key)}`); } catch (e) { return; }
+  const rows = (r.rows || []);
+  const ok = rows.filter((x) => x.meaningful), nm = rows.filter((x) => !x.meaningful);
+  if (!ok.length) return;
+  box.hidden = false;
+  const s = ok[0].spot;
+  box.innerHTML = `<div class="card-head"><div><h2>What the miners are pricing in</h2>
+    <p class="muted small">For each company whose main metal is ${esc(key.replace("_", " "))}: the price at which its shares would trade at a normal EV/EBITDA (its own median, or the sector median), other metals at spot. Below spot = the market is pricing in a fall (or doubts the company); above = it needs a rise. Model estimate with wide error bars, not a forecast.</p></div>
+    <span class="badge">model estimate</span></div>
+    <div class="table-wrap"><table class="data" id="impliedTable"><thead><tr><th>Company</th><th>Implied price</th><th>vs spot ${impPx(s, s)}</th><th>vs 10-year avg</th><th>Range (multiple ±20%)</th><th>Multiple used</th></tr></thead><tbody>
+      ${ok.map((x) => `<tr><td><a href="#/company/${x.ticker}">${x.ticker}</a></td><td>${impPx(x.implied_price, s)}</td>
+        <td>${impGap(x.implied_vs_spot_pct)}</td><td>${impGap(x.implied_vs_long_run_pct)}</td>
+        <td class="xs">${impPx(x.implied_low, s)}–${impPx(x.implied_high, s)}</td>
+        <td class="xs">${mult(x.multiple_used)} <span class="muted">${x.multiple_source === "own_history" ? "own history" : "sector median"}</span></td></tr>`).join("")}
+    </tbody></table></div>
+    ${nm.length ? `<p class="xs muted" style="margin:8px 0 0">Not meaningful: ${nm.map((x) => `${x.ticker} (${esc(x.reason)})`).join("; ")}</p>` : ""}
+    <p class="xs muted" style="margin:6px 0 0">${(r.caveats || []).map(esc).join(" ")}</p>`;
 }
 
 /* ---------------- smelter heat from satellites ---------------- */
@@ -1412,7 +1486,7 @@ async function drawTimeTravel(key, monthsBack, dp) {
 async function renderBacktest() {
   const b = await api("/api/backtest");
   const S = b.summary;
-  const groups = ["new", "value_only", "quality_only", "legacy", "top5_new", "universe"];
+  const groups = ["new", "value_only", "quality_only", "legacy", "top5_new", ...["implied_cheap", "implied_dear"].filter((g) => S[g]), "universe"];
   const tbl = (h) => `<div class="table-wrap"><table class="data"><thead><tr><th>Rule</th><th>Months with picks</th><th>Avg picks</th>
       <th>Avg return</th><th>Median</th><th>vs all companies</th><th>Beat all</th></tr></thead><tbody>
     ${groups.map((g) => { const x = S[g].horizons[h]; return `<tr${g === "new" ? ' class="selected"' : ""}><td style="white-space:normal;min-width:220px">${esc(S[g].label)}</td>
@@ -1430,6 +1504,7 @@ async function renderBacktest() {
       ${last.new_picks.length ? esc(last.new_picks.join(", ")) : "nothing"}.</section>
     <section class="card"><div class="card-head"><h2>12 months after each month-end</h2></div>${tbl("12")}</section>
     <section class="card"><div class="card-head"><h2>6 months after each month-end</h2></div>${tbl("6")}</section>
+    ${b.implied_test && b.implied_test.horizons ? impliedTestCard(b.implied_test) : ""}
     <section class="grid grid-2">
       <div class="card"><div class="card-head"><div><h2>Companies flagged each month</h2><p class="muted small">Opportunity rule (Quality ≥ 60 and Value ≥ 60).</p></div></div><div class="chart" id="btPicks"></div></div>
       <div class="card"><div class="card-head"><div><h2>What all companies returned next</h2><p class="muted small">Equal-weight return over the following 12 months.</p></div></div><div class="chart" id="btUni"></div></div>

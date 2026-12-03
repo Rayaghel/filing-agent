@@ -137,6 +137,12 @@ def _val_cols(v: dict | None) -> dict:
 
 def build_screener(analyses: list[dict]) -> list[dict]:
     scores = {s["ticker"]: s for s in score_universe(analyses)}
+    try:   # "what commodity price is in the stock" (src/implied.py)
+        from src import implied
+        imp = implied.compute_universe(analyses, implied._live_spots())
+    except Exception as e:
+        print(f"  implied prices FAILED: {e}")
+        imp = {}
     rows = []
     for a in analyses:
         s = scores.get(a["ticker"], {})
@@ -156,6 +162,7 @@ def build_screener(analyses: list[dict]) -> list[dict]:
             "legacy_score": s.get("legacy_score"),
             "opportunity": s.get("opportunity", False),
             **_val_cols(a.get("valuation")),
+            **(implied.screener_cols(imp.get(a["ticker"])) if imp else {}),
             "flags": a["flags"], "new_filing": a.get("new_filing", False),
             "latest_filing": a.get("latest_filing"),
             "has_llm": bool(a.get("llm") and not a["llm"].get("error")),

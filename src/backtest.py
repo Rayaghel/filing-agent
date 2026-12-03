@@ -141,6 +141,11 @@ def evaluate_month(month: str) -> dict:
     if len(analyses) < 8:
         return {"month": month, "n": len(analyses), "skipped": True}
     scores = {s["ticker"]: s for s in score_universe(analyses)}
+    try:   # implied commodity price vs that month's spot (src/implied.py), point-in-time
+        from src import implied
+        imp = implied.compute_universe(analyses)
+    except Exception:
+        imp = {}
 
     def fwd(t, h):
         pr = ctx["prices"][t]
@@ -157,6 +162,7 @@ def evaluate_month(month: str) -> dict:
         rows.append({"ticker": a["ticker"], "quality": s["quality"], "value": s["value"], "score": s["score"],
                      "opportunity": s["opportunity"], "legacy_score": s["legacy_score"],
                      "legacy_opportunity": s["legacy_opportunity"],
+                     "implied_gap": (imp.get(a["ticker"]) or {}).get("implied_vs_spot_pct"),
                      **{f"r{h}": fwd(a["ticker"], h) for h in HORIZONS}})
     return {"month": month, "n": len(rows), "rows": rows}
 
@@ -170,6 +176,11 @@ GROUPS = {
     "top5_new": ("Top 5 by new combined score", lambda r, rows: r["ticker"] in
                  [x["ticker"] for x in sorted([x for x in rows if x["score"] is not None],
                                               key=lambda x: -x["score"])[:5]]),
+    # Implied commodity price (src/implied.py): price the share price assumes vs that month's spot.
+    "implied_cheap": ("Implied commodity price ≥ 20% below spot (market prices in a fall)",
+                      lambda r, rows: r.get("implied_gap") is not None and r["implied_gap"] <= -0.20),
+    "implied_dear": ("Implied commodity price ≥ 20% above spot (market needs a rise)",
+                     lambda r, rows: r.get("implied_gap") is not None and r["implied_gap"] >= 0.20),
 }
 
 
@@ -264,6 +275,14 @@ def exit_rule_portfolios(results: list[dict], prices: dict) -> dict:
     return {"start": months[0] if months else None, "end": months[-1] if months else None, "rules": out}
 
 
+def _implied_test(results: list[dict]) -> dict | None:
+    try:
+        from src import implied
+        return implied.backtest_test(results, HORIZONS)
+    except Exception as e:
+        return {"error": str(e)}
+
+
 def run(start: str = "2017-01", end: str | None = None):
     t0 = time.time()
     today = date.today()
@@ -289,6 +308,7 @@ def run(start: str = "2017-01", end: str | None = None):
     OUT.write_text(json.dumps({
         "generated": date.today().isoformat(), "start": start, "end": end,
         "horizons": list(HORIZONS), "summary": summary, "exit_rules": exits,
+        "implied_test": _implied_test(results),
         "months": [{"month": r["month"], "n": r["n"],
                     "new_picks": [x["ticker"] for x in r.get("rows", []) if x["opportunity"]],
                     "legacy_picks": [x["ticker"] for x in r.get("rows", []) if x["legacy_opportunity"]]}

@@ -242,6 +242,22 @@ def mines_all():
     return _read(PROCESSED_DIR / "mines" / "summary.json")
 
 
+@app.get("/api/implied")
+def implied_all(commodity: str | None = None):
+    """Commodity price each company's share price implies (computed from stored analyses)."""
+    from src import implied
+    return implied.all_implied(commodity)
+
+
+@app.get("/api/company/{ticker}/implied")
+def company_implied(ticker: str):
+    from src import implied
+    r = implied.for_ticker(ticker)
+    if r is None:
+        raise HTTPException(404, "Unknown company or no analysis yet")
+    return r
+
+
 @app.get("/api/company/{ticker}/sites")
 def company_sites(ticker: str):
     from src import mines
