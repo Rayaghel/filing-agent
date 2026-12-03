@@ -10,6 +10,10 @@ is backtested so you can see how much (or little) to trust it:
 4. Futures curve               - the price the market is paying today for
    delivery in future months (market-implied expectation, not backtested
    here because historical curves are not freely available).
+
+12-month base case = average of "no change", the futures curve, and only those
+models whose own rolling backtest beat "no change" (see model_gate). Models that
+fail stay visible on the chart but don't move the base case.
 """
 import math
 import warnings
@@ -31,6 +35,32 @@ ANCHORS = {
 }
 
 HORIZON = 12
+
+# A model joins the 12-month base case only if its own rolling backtest beats
+# "no change" by at least this much (relative MAPE), over at least GATE_MIN_N test
+# dates. Smaller edges on ~30 overlapping 12-month windows are indistinguishable
+# from noise, so they don't count.
+GATE_MIN_IMPROVEMENT = 0.05
+GATE_MIN_N = 20
+MODEL_LABELS = {"random_walk": "No change", "futures": "Futures curve", "arima": "ARIMA",
+                "mean_reversion": "Mean reversion", "drivers": "Driver model"}
+
+
+def model_gate(model_bt: dict | None, rw_bt: dict | None) -> tuple[bool, str]:
+    """(included?, reason) for one model's 12-month backtest vs 'no change'."""
+    m = (model_bt or {}).get("mape")
+    rw = (rw_bt or {}).get("mape")
+    n = (model_bt or {}).get("n") or 0
+    if m is None or rw is None or not rw:
+        return False, "no backtest available"
+    if n < GATE_MIN_N:
+        return False, f"too few backtest dates ({n} < {GATE_MIN_N})"
+    hit = (model_bt or {}).get("direction_hit_rate")
+    hit_txt = f", direction right {hit:.0%}" if hit is not None else ""
+    if m <= rw * (1 - GATE_MIN_IMPROVEMENT):
+        return True, f"12-month error {m:.1%} vs {rw:.1%} for 'no change'{hit_txt}"
+    verdict = "worse than" if m > rw else "not clearly better than"
+    return False, f"12-month error {m:.1%}, {verdict} 'no change' ({rw:.1%}){hit_txt}"
 
 
 def _monthly_log(key: str, years: int = 25):
@@ -162,19 +192,60 @@ def forecast_commodity(key: str) -> dict:
         except Exception as e:  # data source hiccup: keep the other models
             driver_info = {"error": str(e)}
 
-    base_candidates = [float(ar_mean[-1]), float(mr_mean[-1])] + ([curve_12] if curve_12 else [])
-    if driver_model and driver_model["use_in_forward"]:
-        base_candidates.append(driver_model["mean"][-1])
+    # Base case: "no change" and the futures curve always count; a statistical model
+    # only joins if its OWN rolling backtest beats "no change" at 12 months.
+    model_points = {"arima": float(ar_mean[-1]), "mean_reversion": float(mr_mean[-1])}
+    model_bt = {"arima": bt["arima"]["12"], "mean_reversion": bt["mean_reversion"]["12"]}
+    rw_bt = bt["random_walk"]["12"]
+    if driver_model:
+        model_points["drivers"] = float(driver_model["mean"][-1])
+        model_bt["drivers"] = driver_info["backtest"]["drivers"]["12"]
+        rw_bt_drivers = driver_info["backtest"]["random_walk"]["12"]
+    base_points = {"random_walk": float(spot)}
+    if curve_12:
+        base_points["futures"] = float(curve_12)
+    excluded = []
+    for m, point in model_points.items():
+        rw = rw_bt_drivers if m == "drivers" else rw_bt
+        ok, reason = model_gate(model_bt[m], rw)
+        if ok:
+            base_points[m] = point
+        else:
+            excluded.append({"model": m, "reason": reason,
+                             "mape_12m": model_bt[m].get("mape"), "random_walk_mape_12m": rw.get("mape")})
+    if driver_model:
+        driver_model["use_in_forward"] = "drivers" in base_points
+    always = {"random_walk": "Benchmark: today's price (always included).",
+              "futures": "The market's price for delivery in 12 months (always included; "
+                         "not a model, and not backtested — no free history of curves)."}
+    included = [{"model": m, "point_12m": p,
+                 "mape_12m": (model_bt.get(m) or {}).get("mape"),
+                 "why": always[m] if m in always else
+                 model_gate(model_bt[m], rw_bt_drivers if m == "drivers" else rw_bt)[1]}
+                for m, p in base_points.items()]
+    anchor_note = (" Copper's mean-reversion backtest uses today's incentive-price anchor, which wasn't "
+                   "known in the past (some look-ahead flatters it)." if anchors and "mean_reversion" in base_points
+                   else "")
     scenarios = {
         "bear": float(ar_lo[-1]),
-        "base": float(np.mean(base_candidates)),
+        "base": float(np.mean(list(base_points.values()))),
         "bull": float(ar_hi[-1]),
         "horizon_months": HORIZON,
+        "base_models": list(base_points),
+        "base_detail": included,
+        "excluded": excluded,
+        "gate": {"min_improvement": GATE_MIN_IMPROVEMENT, "min_n": GATE_MIN_N},
         "method": "Bear/bull = lower/upper edge of the ARIMA 80% band at 12 months "
-                  "(roughly a 1-in-10 outcome each side); base = average of the ARIMA, "
-                  "mean-reversion and futures-curve 12-month points"
-                  + (", plus the driver model (it beat 'no change' in its backtest)."
-                     if driver_model and driver_model["use_in_forward"] else "."),
+                  "(roughly a 1-in-10 outcome each side). Base = simple average of today's price "
+                  "('no change')" + (", the futures curve's 12-month price" if curve_12 else "")
+                  + " and any model whose own rolling backtest beat 'no change' at 12 months by at least "
+                  f"{GATE_MIN_IMPROVEMENT:.0%} (lower average error, ≥{GATE_MIN_N} test dates). "
+                  + ("Included models: " + ", ".join(MODEL_LABELS[m] for m in base_points if m in model_points) + ". "
+                     if any(m in model_points for m in base_points) else
+                     "No model beat 'no change', so none is used. ")
+                  + ("Excluded: " + "; ".join(f"{MODEL_LABELS[e['model']]} ({e['reason']})" for e in excluded) + "."
+                     if excluded else "")
+                  + anchor_note,
     }
 
     return {

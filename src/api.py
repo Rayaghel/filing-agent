@@ -316,7 +316,6 @@ def get_holdings():
             "rules": {"sell": ["Opportunity flag lost (Quality or Value below 60)",
                                f"Value below {holdings.SELL_VALUE_BELOW}"],
                       "review": ["Latest filing: guidance cut, closure, impairment or financing stress",
-                                 "A mine's night lights (satellite) under 55% of normal for 3 months",
                                  "High leverage or negative free cash flow two years running",
                                  "New filing since purchase"],
                       "warning": ["Commodities >40% above long-run prices"]}}

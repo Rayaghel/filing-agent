@@ -67,7 +67,7 @@ GLOSSARY = {
               "Built to avoid the cyclical trap: a miner looks cheap on peak earnings exactly when it's expensive."),
     "normalised": ("Normalised EV/EBITDA", "Enterprise value ÷ EBITDA recalculated at long-run commodity prices (10-year average, in today's dollars), costs held constant.",
                    "The mining industry's way to see through the cycle. 'n/m' means the company would lose money at long-run prices."),
-    "forward": ("Forward EV/EBITDA", "Enterprise value ÷ expected EBITDA over the next 12 months, using the forecast models' average price path and any production guidance from the latest filing.", ""),
+    "forward": ("Forward EV/EBITDA", "Enterprise value ÷ expected EBITDA over the next 12 months, using the 12-month base-case price path (today's price, the futures curve, and only those forecast models that beat 'no change' in their own backtest) and any production guidance from the latest filing.", ""),
     "cycle_premium": ("Cycle position", "How far the company's commodities trade above (+) or below (−) their long-run price, weighted by revenue mix.",
                       "Above +40% means earnings are riding a price peak and are likely to shrink if prices normalise."),
     "long_run_price": ("Long-run price", "Average monthly price over the last 10 years, each month converted to today's dollars with US CPI.", ""),

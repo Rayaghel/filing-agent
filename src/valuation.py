@@ -65,17 +65,26 @@ def trailing_avg_price(hist: dict, end_month: str, months: int = 12) -> float | 
 
 
 def forward_price(forecast: dict) -> float | None:
-    """Expected average price over the next 12 months: mean of the model paths."""
+    """Expected average price over the next 12 months: mean of the paths that are in
+    the base case (scenarios.base_models: 'no change', futures curve, and only the models
+    whose own backtest beat 'no change'). Old forecast files without that list fall back
+    to 'no change' + futures, never to unvetted models."""
     if not forecast:
         return None
     m = forecast["models"]
-    paths = [m["arima"]["mean"], m["mean_reversion"]["mean"]]
-    if (m.get("drivers") or {}).get("use_in_forward"):
-        paths.append(m["drivers"]["mean"])
-    fut = [p["price"] for p in m.get("futures", {}).get("points", [])][:12]
-    avgs = [sum(p) / len(p) for p in paths if p]
-    if fut:
-        avgs.append(sum(fut) / len(fut))
+    included = (forecast.get("scenarios") or {}).get("base_models") or ["random_walk", "futures"]
+    avgs = []
+    for name in included:
+        if name == "futures":
+            fut = [p["price"] for p in m.get("futures", {}).get("points", [])][:12]
+            if fut:
+                avgs.append(sum(fut) / len(fut))
+            continue
+        path = (m.get(name) or {}).get("mean")
+        if name == "random_walk" and not path and forecast.get("spot"):
+            path = [forecast["spot"]]
+        if path:
+            avgs.append(sum(path) / len(path))
     return sum(avgs) / len(avgs) if avgs else None
 
 

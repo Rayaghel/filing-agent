@@ -300,6 +300,11 @@ def truncate(panel: dict, as_of: str) -> dict:
             "drivers": {k: v[:n] for k, v in panel["drivers"].items()}}
 
 
+def _gate(bt: dict) -> tuple[bool, str]:
+    from src.forecast import model_gate
+    return model_gate(bt["drivers"]["12"], bt["random_walk"]["12"])
+
+
 def analyse(key: str, as_of: str | None = None) -> dict | None:
     """Driver analysis today, or as it would have looked at the end of month `as_of`."""
     if key not in COMMODITY_DRIVERS:
@@ -312,7 +317,6 @@ def analyse(key: str, as_of: str | None = None) -> dict | None:
     fc = forecast_as_of(panel, t)
     spot = panel["price"][-1]
     bt = backtest(panel)
-    rw12, dm12 = bt["random_walk"]["12"]["mape"], bt["drivers"]["12"]["mape"]
     current = []
     for n in COMMODITY_DRIVERS[key]:
         sid, label, tr, lag, unit = DRIVERS[n]
@@ -339,7 +343,9 @@ def analyse(key: str, as_of: str | None = None) -> dict | None:
                      "path": path_from_horizons(spot, fc) if fc else None},
         "leading_contributions": leading_contributions(panel),
         "backtest": bt,
-        "use_in_forward": bool(rw12 and dm12 and dm12 < rw12),
+        # strict: same gate as every other model (must beat 'no change' by a clear margin)
+        "use_in_forward": _gate(bt)[0],
+        "use_in_forward_reason": _gate(bt)[1],
         "presets": PRESETS[key],
         "notes": "Attribution explains past moves; the forecast uses only information known at each date; "
                  "scenarios are what-ifs from the attribution betas, not predictions.",

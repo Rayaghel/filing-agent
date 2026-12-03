@@ -827,6 +827,7 @@ async function renderCommodity(key) {
         <p class="muted small">Shaded band = ARIMA 80% interval. All models are statistical — no LLM involved.</p></div></div>
       <div class="chart tall" id="fcChart"></div>
       <p class="xs muted" style="margin:8px 0 0">${esc(d.scenarios.method)}</p>
+      ${d.scenarios.base_models ? `<div class="xs" id="baseModels" style="margin:6px 0 0"><b>In the base case:</b> ${(d.scenarios.base_detail || d.scenarios.base_models.map((m) => ({ model: m }))).map((b) => `${esc((mm[b.model] || {}).label || b.model)}${b.point_12m != null ? ` (${num(b.point_12m, dp)})` : ""}`).join(" · ")}${(d.scenarios.excluded || []).length ? `<br><b>Left out</b> (shown dotted on the chart, not used in the base case or forward valuations): ${d.scenarios.excluded.map((e) => `${esc((mm[e.model] || {}).label || e.model)} — <span class="muted">${esc(e.reason)}</span>`).join("; ")}` : ""}</div>` : ""}
     </section>
 
     <section class="card" id="ttCard">
@@ -856,7 +857,8 @@ async function renderCommodity(key) {
             `<td>${pct(b.drivers[h].mape, 1)} <span class="xs muted">vs ${pct(b.random_walk[h].mape, 1)}</span></td>`).join("")}<td>${pct(b.drivers["12"].direction_hit_rate)}</td></tr>`; })() : ""}
         </tbody></table></div>
         <p class="xs muted" style="margin:10px 0 0">Bold = best at that horizon. If nothing beats the random walk by much, that's the honest answer: commodity prices are hard to forecast. ${d.anchors ? "Note: the mean-reversion backtest uses today's incentive-price estimate, which flatters it slightly (look-ahead)." : ""}
-        ${mm.drivers ? `The driver model is tested on its own dates over the last ~5 years; "vs" shows no-change over those same dates. It ${mm.drivers.use_in_forward ? "<b>beat no-change at 12 months, so it is part of the base case and forward valuations</b>" : "<b>did not beat no-change, so it is shown but not used in valuations</b>"}.` : ""}</p>
+        ${mm.drivers ? `The driver model is tested on its own dates over the last ~5 years; "vs" shows no-change over those same dates. It ${mm.drivers.use_in_forward ? "<b>beat no-change at 12 months by a clear margin, so it is part of the base case and forward valuations</b>" : "<b>did not clearly beat no-change at 12 months, so it is shown but not used in the base case or valuations</b>"}.` : ""}
+        Same rule for every model: ARIMA and mean reversion only enter the base case if their own 12m MAPE above beats no-change by ≥${pct((d.scenarios.gate || {}).min_improvement ?? 0.05, 0)}.</p>
       </div>
       <div class="card">
         <div class="card-head"><h2>Models explained</h2></div>
@@ -889,6 +891,7 @@ async function renderCommodity(key) {
     { yAxis: d.anchors.incentive, name: "Incentive", label: { formatter: "Incentive price", color: css("--text-secondary"), position: "insideStartTop" } },
   ] : [];
   const dmName = mm.drivers && !mm.drivers.use_in_forward ? "Driver model (failed backtest, not used)" : "Driver model";
+  const inBase = (m) => !d.scenarios.base_models || d.scenarios.base_models.includes(m);
   state.fcChart = baseChart($("#fcChart"), {
     tooltip: { valueFormatter: (v) => (v === null || v === undefined ? "—" : num(v, dp)) },
     xAxis: { type: "category", data: x, boundaryGap: false },
@@ -899,8 +902,8 @@ async function renderCommodity(key) {
         lineStyle: { opacity: 0 }, areaStyle: { color: css("--band") }, tooltip: { show: false } },
       { name: "History", type: "line", data: [...hv, ...months.map(() => null)], showSymbol: false, color: css("--text-primary"), lineStyle: { width: 2 },
         markLine: { symbol: "none", silent: true, lineStyle: { type: "dashed", color: css("--axis") }, data: markLines } },
-      { name: "ARIMA", type: "line", data: pad(mm.arima.mean), showSymbol: false, color: series(1), lineStyle: { width: 2 } },
-      { name: "Mean reversion", type: "line", data: pad(mm.mean_reversion.mean), showSymbol: false, color: series(2), lineStyle: { width: 2 } },
+      { name: "ARIMA", type: "line", data: pad(mm.arima.mean), showSymbol: false, color: series(1), lineStyle: { width: 2, ...(inBase("arima") ? {} : { type: "dotted", opacity: 0.6 }) } },
+      { name: "Mean reversion", type: "line", data: pad(mm.mean_reversion.mean), showSymbol: false, color: series(2), lineStyle: { width: 2, ...(inBase("mean_reversion") ? {} : { type: "dotted", opacity: 0.6 }) } },
       { name: "Random walk", type: "line", data: pad(mm.random_walk.mean), showSymbol: false, color: css("--text-tertiary"), lineStyle: { width: 1.5, type: "dashed" } },
       ...(mm.drivers ? [{ name: dmName, type: "line", data: pad(mm.drivers.mean), showSymbol: false, color: series(7),
         lineStyle: { width: 2, type: mm.drivers.use_in_forward ? "solid" : "dotted", opacity: mm.drivers.use_in_forward ? 1 : 0.6 } }] : []),
