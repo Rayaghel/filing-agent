@@ -217,6 +217,8 @@ const SCREENER_COLS = [
   { key: "market_cap_usd", label: "Mkt cap", term: "market_cap", fmt: (r) => money(r.market_cap_usd) },
   { key: "ebitda_margin", label: "EBITDA mgn", term: "ebitda_margin", fmt: (r) => pct(r.ebitda_margin) },
   { key: "net_debt_to_ebitda", label: "ND/EBITDA", term: "net_debt_to_ebitda", fmt: (r) => mult(r.net_debt_to_ebitda) },
+  { key: "cost_margin", label: "Cost margin", term: "cost_margin", fmt: (r) => pct(r.cost_margin) },
+  { key: "cost_quartile", label: "Cost quartile", term: "cost_quartile", fmt: (r) => r.cost_quartile ? `Q${r.cost_quartile}` : "—" },
 ];
 function cyclePill(v) {
   if (v === null || v === undefined) return "—";
@@ -229,6 +231,12 @@ let screenerFilter = { commodity: "all", onlyOpp: false };
 async function renderScreener() {
   const [scr, comms] = await Promise.all([api("/api/screener"), api("/api/commodities")]);
   state.screener = scr;
+  if (!state.status.static && scr.rows.length && !("cost_margin" in scr.rows[0])) {
+    // screener built before unit costs existed: merge them in from /api/costs (src/mine_metrics.py)
+    const cm = await api("/api/costs").catch(() => null);
+    const byT = Object.fromEntries(((cm && cm.rows) || []).map((x) => [x.ticker, x]));
+    scr.rows.forEach((r) => { const x = byT[r.ticker] || {}; r.cost_margin = x.cost_margin ?? null; r.cost_quartile = x.cost_quartile ?? null; });
+  }
   const commodities = [...new Set(scr.rows.flatMap((r) => r.commodities))];
   const opps = scr.rows.filter((r) => r.opportunity).sort((a, b) => b.score - a.score);
   const cheap = scr.rows.filter((r) => r.value !== null && r.value >= scr.rules.value_min).sort((a, b) => b.value - a.value);
@@ -399,6 +407,7 @@ async function renderCompany(ticker) {
 
     ${valuationCard(d, ccy)}
     <section class="card" id="impliedCard" hidden></section>
+    <section class="card" id="costCard" hidden></section>
 
     <section class="card" id="chatCard">
       <div class="card-head"><div><h2>Ask about ${esc(d.ticker)}</h2>
@@ -542,6 +551,7 @@ async function renderCompany(ticker) {
   loadReports(d);
   loadSites(d);
   loadImplied(d);
+  loadCosts(d);
   if (!state.status.static) api("/api/holdings").then((h) => {
     const mine = h.holdings.filter((x) => x.ticker === d.ticker);
     if (mine.length && $("#heldBadge")) {
@@ -876,6 +886,7 @@ async function renderCommodity(key) {
       </div>
     </section>
     <section class="card" id="impliedTableCard" hidden></section>
+    <section class="card" id="costCurveCard" hidden></section>
     ${d.key === "copper" ? `<section class="card" id="supplyCard"><div class="skeleton">Loading supply &amp; demand…</div></section>
     <section class="card" id="smelterCard"><div class="skeleton">Loading smelter satellite index…</div></section>` : ""}
     ${d.drivers && d.drivers.drivers ? `<section class="card" id="trustCard"><div class="skeleton">Loading forecast track record…</div></section>` : ""}
@@ -919,6 +930,7 @@ async function renderCommodity(key) {
   if (d.drivers && d.drivers.drivers) { setupDrivers(d, dp); loadTrust(d, dp); }
   if (d.key === "copper") { loadSupply(); loadSmelters(); }
   loadImpliedTable(key);
+  loadCostCurve(key);
 }
 
 /* ---------------- drivers & scenarios ---------------- */
@@ -1203,6 +1215,96 @@ async function loadImpliedTable(key) {
     </tbody></table></div>
     ${nm.length ? `<p class="xs muted" style="margin:8px 0 0">Not meaningful: ${nm.map((x) => `${x.ticker} (${esc(x.reason)})`).join("; ")}</p>` : ""}
     <p class="xs muted" style="margin:6px 0 0">${(r.caveats || []).map(esc).join(" ")}</p>`;
+}
+
+/* ---------------- unit costs, margin of safety, cost curve (src/mine_metrics.py) ---------------- */
+const costPx = (v, unit) => (v === null || v === undefined ? "—"
+  : `${v < 0 ? "−" : ""}$${num(Math.abs(v), unit === "USD/lb" || Math.abs(v) < 100 ? 2 : 0)}/${unit === "USD/lb" ? "lb" : "oz"}`);
+
+function drawCostCurve(el, curve, hi) {
+  const pts = curve.points, u = curve.unit;
+  const top = Math.max(curve.spot || 0, ...pts.map((p) => p.cost)) * 1.08;
+  const line = (v, name, type) => (v ? { yAxis: v, name, lineStyle: { type, color: type === "solid" ? series(3) : css("--text-secondary") },
+    label: { formatter: `${name} ${costPx(v, u)}`, position: "insideEndTop", color: css("--text-secondary"), fontSize: 11 } } : null);
+  baseChart(el, {
+    legend: false,
+    tooltip: { trigger: "item", formatter: (p) => { const x = pts[p.dataIndex];
+      return `<b>${x.ticker}</b><br>${esc(curve.basis)}: ${costPx(x.cost, u)}<br>${esc(x.period || "")}${x.quartile ? `<br>Quartile ${x.quartile}` : ""}`; } },
+    xAxis: { type: "category", data: pts.map((p) => p.ticker), axisLabel: { interval: 0, rotate: pts.length > 8 ? 40 : 0 } },
+    yAxis: { type: "value", max: Math.ceil(top * 100) / 100, axisLabel: { formatter: (v) => (u === "USD/lb" ? num(v, 2) : num(v, 0)) } },
+    series: [{ type: "bar", data: pts.map((p) => ({ value: p.cost, itemStyle: { color: p.ticker === hi ? series(1) : series(2), opacity: hi && p.ticker !== hi ? 0.55 : 1 } })),
+      barMaxWidth: 28,
+      markLine: { symbol: "none", silent: true, data: [line(curve.spot, "Spot", "solid"), line(curve.long_run, "10y real avg", "dashed")].filter(Boolean) } }],
+  });
+}
+
+async function loadCosts(d) {
+  const box = $("#costCard");
+  if (!box || state.status.static) return;
+  let r;
+  try { r = await api(`/api/company/${d.ticker}/costs`); } catch (e) { return; }
+  if (!r || r.status === "not_covered" || r.status === "no_summary") return;
+  box.hidden = false;
+  const u = r.unit || (r.commodity === "copper" ? "USD/lb" : "USD/oz");
+  const head = `<div class="card-head"><div><h2>Costs &amp; margin of safety</h2>
+    <p class="muted small">What it costs ${esc(d.ticker)} to produce one unit of ${esc(r.commodity)}, and how far the price can fall before that cost is hit. ${r.streamer ? "<b>Streamer:</b> the cost is the contracted purchase price per ounce, not a mining cost, so it is not ranked." : ""}</p></div>
+    <span class="badge">from filing text</span></div>`;
+  if (r.cost === null || r.cost === undefined) {
+    box.innerHTML = `${head}<p class="small muted">No ${r.commodity === "copper" ? "C1 / net cash cost" : "AISC"} could be read from the latest filing summary${r.reason ? `: ${esc(r.reason)}` : ""}.</p>${costGuidanceHtml(r)}`;
+    return;
+  }
+  const g = r.guidance_cost, rl = r.reserve_life || {};
+  const q = r.cost_quartile ? `Q${r.cost_quartile} <span class="xs muted">(${r.cost_rank} of ${r.cost_rank_of})</span>`
+    : r.cost_rank ? `${r.cost_rank} of ${r.cost_rank_of}` : "not ranked";
+  box.innerHTML = `${head}
+    <section class="grid grid-4">
+      ${stat(term("aisc", "Unit cost"), costPx(r.cost, u), `${esc(r.basis)} · ${esc(r.period || "")}`)}
+      ${stat("Break-even price", costPx(r.breakeven, u), esc(r.breakeven_basis || ""))}
+      ${stat(term("margin_of_safety", "Margin at spot"), pct(r.margin_of_safety), `spot ${costPx(r.spot, u)} could fall ${pct(r.margin_of_safety)} before break-even`)}
+      ${stat("Margin at long-run price", r.margin_at_long_run === null || r.margin_at_long_run === undefined ? "—" : `<span class="${r.margin_at_long_run < 0 ? "neg" : ""}">${pct(r.margin_at_long_run)}</span>`,
+        `${term("long_run_price", "10y real avg")} ${costPx(r.long_run_price, u)}${r.long_run_above_breakeven === false ? " — below break-even" : ""}`)}
+      ${stat(term("cost_quartile", "Cost-curve position"), q, r.cost_rank ? `among ${r.cost_rank_of} ${esc(r.commodity)} miners in this app (1 = cheapest)` : esc(((r.curve || {}).excluded || []).find((x) => x.ticker === d.ticker)?.reason || ""))}
+      ${stat("Cost guidance", g ? costPx(g.value, u) : "—", g ? `${esc(g.period || "")} midpoint vs ${costPx(r.cost, u)} reported` : "not in the filing summary")}
+      ${stat("Reserve life", rl.years ? `${num(rl.years, 1)} yrs` : "—", rl.years ? esc(rl.note) : "not yet extracted — appears after the next filing refresh")}
+      ${stat(term("cost_margin", "Cost margin"), pct(r.cost_margin), `(spot − unit cost) ÷ spot`)}
+    </section>
+    ${r.curve && r.curve.points.length > 1 ? `<div class="chart" id="costCurveCo" style="height:240px;margin-top:12px"></div>` : ""}
+    ${costGuidanceHtml(r)}
+    <p class="xs muted" style="margin:8px 0 0">Source: “${esc(r.source || "")}”${r.conversion ? ` (${esc(r.conversion)})` : ""}${r.filing && r.filing.url ? ` — <a href="${esc(r.filing.url)}" target="_blank" rel="noopener">${esc(r.filing.form)} filed ${esc(r.filing.filed)}</a>` : ""}.
+      ${r.all_in ? ` All-in sustaining: ${costPx(r.all_in.value, u)} (${esc(r.all_in.period)}).` : ""} ${esc(r.note || "")}</p>
+    <p class="xs muted" style="margin:4px 0 0"><b>Does a fat cost margin predict returns?</b> ${esc((r.predictive_test || {}).note || "")}</p>`;
+  if ($("#costCurveCo")) drawCostCurve($("#costCurveCo"), r.curve, d.ticker);
+}
+
+function costGuidanceHtml(r) {
+  const G = r.guidance || {}, c = G.current;
+  if (!c && !(G.delivered || []).length) return "";
+  return `<div class="small" style="margin-top:10px"><b>Production guidance</b>${c ? `: ${c.guided_full_year !== null ? `${num(c.guided_full_year, c.guided_full_year < 100 ? 2 : 0)} ${esc(c.unit || "")} ${esc(c.commodity || "")} for ${esc(c.guided_period || "the year")}` : "no number given"}${c.last_full_year_actual !== null ? ` (last full year: ${num(c.last_full_year_actual, c.last_full_year_actual < 100 ? 2 : 0)})` : ""}${c.cue ? ` · <span class="badge">${esc(c.cue)}</span>` : ""}
+      ${c.quote && c.quote !== "not disclosed" ? `<div class="xs muted">“${esc(c.quote)}”</div>` : ""}` : ""}
+    ${(G.delivered || []).length ? `<div class="xs">Guided vs actual: ${G.delivered.map((x) => `${x.year}: ${num(x.actual, 0)} vs ${num(x.guided, 0)} guided (${x.delivery >= 0 ? "+" : ""}${pct(x.delivery, 1)})`).join("; ")}</div>`
+      : `<div class="xs muted">Guided vs actual: ${esc(G.note || "not enough history yet")}</div>`}</div>`;
+}
+
+async function loadCostCurve(key) {
+  const box = $("#costCurveCard");
+  if (!box || state.status.static || !["gold", "copper", "silver"].includes(key)) return;
+  let r;
+  try { r = await api("/api/costs"); } catch (e) { return; }
+  const c = (r.curves || {})[key];
+  if (!c || c.points.length < 2) return;
+  box.hidden = false;
+  box.innerHTML = `<div class="card-head"><div><h2>Cost curve: the ${esc(key)} miners in this app</h2>
+    <p class="muted small">Each bar is a company's ${esc(c.basis)} from its latest filing, cheapest first, against spot and the 10-year inflation-adjusted average price. Companies below the dashed line still make money if ${esc(key)} reverts to its long-run level. This is our ${c.points.length}-company universe, not the global industry curve.</p></div>
+    <span class="badge">from filing text</span></div>
+    <div class="chart" id="costCurve" style="height:300px"></div>
+    <div class="table-wrap" style="margin-top:8px"><table class="data"><thead><tr><th>Company</th><th>${esc(c.basis)}</th><th>Period</th><th>Quartile</th><th>Margin at spot</th><th>At 10y avg</th></tr></thead><tbody>
+      ${c.points.map((p) => { const x = r.rows.find((y) => y.ticker === p.ticker) || {};
+        return `<tr><td><a href="#/company/${p.ticker}">${p.ticker}</a></td><td>${costPx(p.cost, c.unit)}</td><td class="xs">${esc(p.period || "")}</td>
+          <td>${p.quartile ? "Q" + p.quartile : "—"}</td><td>${pct(x.margin_of_safety)}</td><td class="${(x.margin_at_long_run ?? 0) < 0 ? "neg" : ""}">${pct(x.margin_at_long_run)}</td></tr>`; }).join("")}
+    </tbody></table></div>
+    ${c.excluded.length ? `<p class="xs muted" style="margin:8px 0 0">Not on the curve: ${c.excluded.map((x) => `${x.ticker} (${esc(x.reason)})`).join("; ")}</p>` : ""}
+    <p class="xs muted" style="margin:4px 0 0">${key === "copper" ? "Copper uses C1 / net cash cost, which excludes sustaining capex: margins are upper bounds. " : ""}${esc(r.note || "")}</p>`;
+  drawCostCurve($("#costCurve"), c, null);
 }
 
 /* ---------------- smelter heat from satellites ---------------- */

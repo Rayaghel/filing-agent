@@ -43,6 +43,22 @@ Read the filing text below and return JSON with exactly these keys:
     "guided_period": "e.g. '2027'",
     "quote": "short exact quote containing the guidance"
   }},
+  "aisc_or_c1": {{
+    "value": "number: the company's MAIN consolidated all-in unit cost for its main metal in the most recent period — gold/silver: AISC per ounce (by-product basis if both given); copper: C1 / unit net cash cost per pound. null if not stated",
+    "unit": "e.g. 'USD/oz', 'USD/lb', 'USD/t'",
+    "basis": "metric name as written, e.g. 'AISC by-product', 'C1 net of by-products', 'unit net cash cost'",
+    "period": "e.g. 'Q3 2026', 'FY2025'"
+  }},
+  "reserves": {{
+    "contained_metal": "number: proven + probable reserves of the main metal (contained, attributable if stated), or null",
+    "unit": "e.g. 'Moz', 'koz', 'Mlbs', 'kt' — same family of unit as annual_production_actual if possible",
+    "as_of": "date of the reserve estimate, e.g. '2025-12-31'"
+  }},
+  "annual_production_actual": {{
+    "value": "number: main-metal production for the most recent COMPLETED full year, or null",
+    "unit": "same unit as reserves if possible",
+    "year": "e.g. '2025'"
+  }},
   "thesis_risks": {{
     "guidance_cut": "true if production/sales guidance was lowered or cost guidance raised vs the prior guidance, else false",
     "operation_suspended_or_closed": "true if a mine/operation was suspended, closed, or put on care and maintenance, else false",

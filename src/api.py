@@ -264,6 +264,22 @@ def company_sites(ticker: str):
     return {"sites": mines.for_ticker(ticker.upper())}
 
 
+@app.get("/api/costs")
+def costs_all():
+    """Unit costs, margins and cost-curve position for every company (src/mine_metrics.py)."""
+    from src import mine_metrics
+    return mine_metrics.compute_universe()
+
+
+@app.get("/api/company/{ticker}/costs")
+def company_costs(ticker: str):
+    from src import mine_metrics
+    r = mine_metrics.for_ticker(ticker)
+    if r is None:
+        raise HTTPException(404, "Unknown company or no analysis yet")
+    return r
+
+
 @app.get("/api/glossary")
 def get_glossary():
     return glossary.as_dict()

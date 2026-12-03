@@ -143,6 +143,12 @@ def build_screener(analyses: list[dict]) -> list[dict]:
     except Exception as e:
         print(f"  implied prices FAILED: {e}")
         imp = {}
+    try:   # unit cost, cost margin at spot, cost-curve quartile (src/mine_metrics.py)
+        from src import mine_metrics
+        costs = {r["ticker"]: r for r in mine_metrics.compute_universe()["rows"]}
+    except Exception as e:
+        print(f"  unit costs FAILED: {e}")
+        costs = {}
     rows = []
     for a in analyses:
         s = scores.get(a["ticker"], {})
@@ -163,6 +169,7 @@ def build_screener(analyses: list[dict]) -> list[dict]:
             "opportunity": s.get("opportunity", False),
             **_val_cols(a.get("valuation")),
             **(implied.screener_cols(imp.get(a["ticker"])) if imp else {}),
+            **(mine_metrics.screener_cols(costs.get(a["ticker"])) if costs else {}),
             "flags": a["flags"], "new_filing": a.get("new_filing", False),
             "latest_filing": a.get("latest_filing"),
             "has_llm": bool(a.get("llm") and not a["llm"].get("error")),
@@ -213,6 +220,11 @@ def run(tickers=None, use_llm=False):
                   "cycle_warning": CYCLE_WARNING},
         "rows": build_screener(analyses),
     })
+    try:   # unit costs per filing -> costs_history.json (src/mine_metrics.py); no network, no LLM
+        from src import mine_metrics
+        print(f"  costs history: {mine_metrics.record_history()} new filing record(s)")
+    except Exception as e:
+        print(f"  costs history FAILED: {e}")
     print(f"Done: {sum(r is not None for r in results)}/{len(tickers)} companies in {time.time() - t0:.0f}s")
 
 
