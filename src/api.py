@@ -213,6 +213,18 @@ def supply_smelters():
     return _read(PROCESSED_DIR / "smelters" / "summary.json")
 
 
+@app.get("/api/cycle/{key}")
+def cycle_indicators(key: str):
+    """Physical-market state for copper/gold: curve, inventories, positioning, real yields..."""
+    if key not in ("copper", "gold"):
+        raise HTTPException(404, "Cycle indicators exist for copper and gold only")
+    from src import cycle
+    try:
+        return cycle.get(key)
+    except Exception as e:
+        raise HTTPException(503, f"Cycle indicators not available yet: {e}")
+
+
 @app.get("/api/supply/smelters/image")
 def smelter_image(name: str, month: str | None = None):
     """Satellite picture of one smelter (latest clear look, or the clearest in `month`), cached."""
@@ -346,11 +358,14 @@ def get_holdings():
     from src import holdings
     return {"holdings": holdings.evaluate(),
             "rules": {"sell": ["Opportunity flag lost (Quality or Value below 60)",
-                               f"Value below {holdings.SELL_VALUE_BELOW}"],
+                               f"Value below {holdings.SELL_VALUE_BELOW}",
+                               "Caution: in the wider backtest, random sells at the same rate did about as well — "
+                               "these limit drawdowns more than they time exits"],
                       "review": ["Latest filing: guidance cut, closure, impairment or financing stress",
                                  "High leverage or negative free cash flow two years running",
                                  "New filing since purchase"],
-                      "warning": ["Commodities >40% above long-run prices"]}}
+                      "warning": ["Commodities >40% above long-run prices",
+                                  "Share price assumes the metal ≥20% above today's price (implied price)"]}}
 
 
 @app.post("/api/holdings")

@@ -60,6 +60,42 @@ COMPANIES = [
 ]
 
 
+# Backtest-only companies: NOT shown in the live screener or company pages, only used
+# by src/backtest.py to widen the sample (31 -> 45 companies). Chosen because they are
+# still-listed miners with SEC XBRL financials (10-K or 40-F/20-F with IFRS XBRL) and
+# monthly Yahoo prices back to 2017. Miners that were acquired or delisted since 2017
+# (Goldcorp GG, Kirkland Lake KL, Yamana AUY, Turquoise Hill TRQ, Great Panther GPL,
+# Sandstorm SAND, SilverCrest SILV, Gatos GATO, Pretium PVG, Tahoe TAHO) could not be
+# added: Yahoo returns no price history for delisted tickers (HTTP 404), so the
+# backtest is still survivorship-biased. Revenue mixes are rough averages over 2017-2025.
+BACKTEST_ONLY = [
+    ("AGI",  "Alamos Gold",              "CA", {"gold": 0.97}),
+    ("IAG",  "IAMGOLD",                  "CA", {"gold": 0.97}),
+    ("EGO",  "Eldorado Gold",            "CA", {"gold": 0.90, "zinc": 0.04}),
+    ("MUX",  "McEwen Mining",            "US", {"gold": 0.80, "silver": 0.20}),
+    ("NEXA", "Nexa Resources",           "PE", {"zinc": 0.60, "copper": 0.15, "silver": 0.10}),
+    ("EXK",  "Endeavour Silver",         "CA", {"silver": 0.55, "gold": 0.45}),
+    ("FSM",  "Fortuna Mining",           "CA", {"gold": 0.60, "silver": 0.30, "zinc": 0.05}),
+    ("USAS", "Americas Gold & Silver",   "CA", {"silver": 0.45, "zinc": 0.25}),
+    ("SVM",  "Silvercorp Metals",        "CA", {"silver": 0.60, "zinc": 0.08, "gold": 0.05}),
+    ("BVN",  "Buenaventura",             "PE", {"gold": 0.40, "silver": 0.35, "copper": 0.15}),
+    ("ASM",  "Avino Silver & Gold",      "CA", {"silver": 0.55, "gold": 0.25, "copper": 0.20}),
+    ("GAU",  "Galiano Gold",             "CA", {"gold": 1.0}),
+    ("BHP",  "BHP Group",                "AU", {"iron_ore": 0.50, "copper": 0.35}),
+    ("IDR",  "Idaho Strategic Resources", "US", {"gold": 1.0}),
+]
+# ADR = this many ordinary shares (XBRL share counts are ordinary shares)
+BACKTEST_ADR_RATIO = {"BHP": 2}
+
+
+def backtest_company_list() -> list[dict]:
+    """Live companies plus the backtest-only ones (flagged backtest_only=True)."""
+    return company_list() + [
+        {"ticker": t, "name": n, "country": c, "mix": m, "backtest_only": True}
+        for t, n, c, m in BACKTEST_ONLY
+    ]
+
+
 def company_list() -> list[dict]:
     return [
         {"ticker": t, "name": n, "country": c, "mix": m}
@@ -69,6 +105,9 @@ def company_list() -> list[dict]:
 
 def get_company(ticker: str) -> dict | None:
     for c in company_list():
+        if c["ticker"] == ticker.upper():
+            return c
+    for c in backtest_company_list():   # backtest-only names (mix for valuation)
         if c["ticker"] == ticker.upper():
             return c
     return None

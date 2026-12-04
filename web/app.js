@@ -885,6 +885,7 @@ async function renderCommodity(key) {
         </div>
       </div>
     </section>
+    ${["copper", "gold"].includes(d.key) ? `<section class="card" id="cycleCard"><div class="skeleton">Loading market-cycle indicators…</div></section>` : ""}
     <section class="card" id="impliedTableCard" hidden></section>
     <section class="card" id="costCurveCard" hidden></section>
     ${d.key === "copper" ? `<section class="card" id="supplyCard"><div class="skeleton">Loading supply &amp; demand…</div></section>
@@ -931,6 +932,46 @@ async function renderCommodity(key) {
   if (d.key === "copper") { loadSupply(); loadSmelters(); }
   loadImpliedTable(key);
   loadCostCurve(key);
+  if (["copper", "gold"].includes(key)) loadCycle(key);
+}
+
+/* ---------------- market cycle: what we can measure ---------------- */
+async function loadCycle(key) {
+  const box = $("#cycleCard");
+  if (!box) return;
+  if (state.status.static) { box.hidden = true; return; }
+  let C;
+  try { C = await api(`/api/cycle/${key}`); } catch (e) {
+    box.innerHTML = `<div class="muted small">Cycle indicators aren't built on this server yet (they build with the daily refresh).</div>`; return;
+  }
+  const ind = C.indicators || [];
+  const testCell = (t) => {
+    const x = (t || {}).next_6m;
+    if (!x || x.rho === null || x.rho === undefined) return "—";
+    const sig = x.p !== null && x.p !== undefined && x.p < 0.1;
+    return `${sig ? "<b>" : ""}ρ ${num(x.rho, 2)}${sig ? "</b>" : ""} <span class="muted">(p ${num(x.p, 2)})</span>`;
+  };
+  box.innerHTML = `
+    <div class="card-head"><div><h2>Market cycle — what we can measure</h2>
+      <p class="muted small">The state of the physical market today, each reading ranked against its own history (percentile: 100 = highest ever seen). These describe; they don't forecast.</p></div></div>
+    <div class="table-wrap"><table class="data"><thead><tr><th>Indicator</th><th>Now</th><th>Percentile</th><th>What it means</th><th>History</th><th title="Spearman rank correlation of the reading with the next 6 months' price change">Predicted next 6m?</th></tr></thead><tbody>
+    ${ind.map((i, n) => `<tr><td style="white-space:normal;min-width:170px">${esc(i.name)}<div class="xs muted">${esc(i.source || "")}${i.as_of ? ` · ${esc(i.as_of)}` : ""}</div></td>
+      <td style="white-space:normal">${i.status === "unavailable" ? `<span class="badge">unavailable</span>` : esc(i.reading_fmt ?? "—")}${i.status === "stale" ? ` <span class="badge watch">stale</span>` : ""}</td>
+      <td>${i.percentile === null || i.percentile === undefined ? "—" : num(i.percentile, 0)}</td>
+      <td style="white-space:normal;min-width:260px" class="small">${esc(i.meaning || i.reason || "")}${i.note ? `<div class="xs muted">${esc(i.note)}</div>` : ""}</td>
+      <td>${i.spark && i.spark.values && i.spark.values.length > 2 ? `<div class="spark" data-i="${n}" style="height:34px;width:150px"></div>` : "—"}</td>
+      <td style="white-space:nowrap">${testCell(i.test)}</td></tr>`).join("")}
+    </tbody></table></div>
+    ${(C.unavailable || []).length ? `<p class="xs muted" style="margin-top:8px"><b>Not included:</b> ${C.unavailable.map((u) => `${esc(u.name)} — ${esc(u.why)}`).join(" ")}</p>` : ""}
+    <p class="xs muted" style="margin-top:6px">${esc(C.footer || "")} Updated ${esc((C.updated || "").slice(0, 10))}.</p>`;
+  box.querySelectorAll(".spark").forEach((el) => {
+    const s = ind[+el.dataset.i].spark;
+    if (!window.echarts || !s) return;
+    echarts.init(el).setOption({ animation: false, grid: { left: 0, right: 0, top: 2, bottom: 2 },
+      xAxis: { type: "category", show: false, data: s.dates || s.months || [] }, yAxis: { type: "value", show: false, scale: true },
+      tooltip: { trigger: "axis", confine: true, valueFormatter: (v) => (v === null || v === undefined ? "—" : num(v, 2)) },
+      series: [{ type: "line", data: s.values, showSymbol: false, connectNulls: true, color: series(1), lineStyle: { width: 1.5 } }] });
+  });
 }
 
 /* ---------------- drivers & scenarios ---------------- */
@@ -1587,22 +1628,31 @@ async function drawTimeTravel(key, monthsBack, dp) {
    ====================================================================== */
 async function renderBacktest() {
   const b = await api("/api/backtest");
-  const S = b.summary;
+  const S = b.summary, SC = b.summary_core || null, U = b.universe || null;
   const groups = ["new", "value_only", "quality_only", "legacy", "top5_new", ...["implied_cheap", "implied_dear"].filter((g) => S[g]), "universe"];
   const tbl = (h) => `<div class="table-wrap"><table class="data"><thead><tr><th>Rule</th><th>Months with picks</th><th>Avg picks</th>
-      <th>Avg return</th><th>Median</th><th>vs all companies</th><th>Beat all</th></tr></thead><tbody>
-    ${groups.map((g) => { const x = S[g].horizons[h]; return `<tr${g === "new" ? ' class="selected"' : ""}><td style="white-space:normal;min-width:220px">${esc(S[g].label)}</td>
+      <th>Avg return</th><th>Median</th><th>vs all companies</th><th>90% range</th><th>p</th><th>Beat all</th>${SC ? `<th>Screener only (${U ? U.n_core : 31})</th>` : ""}</tr></thead><tbody>
+    ${groups.map((g) => { const x = S[g].horizons[h], st = x.stats || {}, sgn = (v) => (v > 0 ? "+" : "") + pct(v, 1);
+      const c = SC && SC[g] && SC[g].horizons[h];
+      return `<tr${g === "new" ? ' class="selected"' : ""}><td style="white-space:normal;min-width:220px">${esc(S[g].label)}</td>
       <td>${x.months_with_picks}</td><td>${num(x.avg_picks, 1)}</td><td>${pct(x.avg_return, 1)}</td><td>${pct(x.median_return, 1)}</td>
-      <td class="${x.avg_excess_vs_universe < 0 ? "neg" : ""}">${g === "universe" ? "—" : (x.avg_excess_vs_universe > 0 ? "+" : "") + pct(x.avg_excess_vs_universe, 1)}</td>
-      <td>${g === "universe" ? "—" : pct(x.beat_universe_rate)}</td></tr>`; }).join("")}
-    </tbody></table></div>`;
+      <td class="${x.avg_excess_vs_universe < 0 ? "neg" : ""}">${g === "universe" ? "—" : sgn(x.avg_excess_vs_universe)}</td>
+      <td style="white-space:nowrap">${g === "universe" || st.lo90 == null ? "—" : `${sgn(st.lo90)} to ${sgn(st.hi90)}`}</td>
+      <td title="${st.p_range ? `p over the ${h} possible start months: ${st.p_range[0]}–${st.p_range[1]}; ~${st.nonoverlap_n} independent periods` : ""}">${g === "universe" || st.p == null ? "—" : (st.p < 0.05 ? `<b>${num(st.p, 2)}</b>` : num(st.p, 2))}</td>
+      <td>${g === "universe" ? "—" : pct(x.beat_universe_rate)}</td>${SC ? `<td>${g === "universe" || !c || c.avg_excess_vs_universe == null ? "—" : `${sgn(c.avg_excess_vs_universe)}${c.stats && c.stats.p != null ? ` <span class="muted">(p ${num(c.stats.p, 2)})</span>` : ""}`}</td>` : ""}</tr>`; }).join("")}
+    </tbody></table></div>
+    <p class="xs muted" style="margin:8px 0 0">${esc(b.stats_note || "")}${SC ? ` Screener only: the same test scored within the ${U ? U.n_core : 31} screener companies only, as the live screener ranks them.` : ""}</p>`;
   const last = b.months.at(-1) || { new_picks: [] };
   app.innerHTML = `
     <section><h1>${term("backtest", "Strategy backtest")}</h1>
-      <p class="muted">Every month from ${b.start} to ${b.end}, the screener was rebuilt using only the filings, prices and commodity data available at that date. Then we measured what each rule's picks returned over the next 6 and 12 months (equal dollars in each pick, dividends included).</p></section>
-    <section class="callout accent"><b>What it says:</b> no rule shows a large, reliable edge in picking stocks.
-      Value alone did best on average; quality alone did not help. The strongest signal is <b>when</b> picks appear:
-      after the 2020 crash almost every miner doubled within a year. In ${b.end} the opportunity rule flagged
+      <p class="muted">Every month from ${b.start} to ${b.end}, the screener was rebuilt using only the filings, prices and commodity data available at that date. Then we measured what each rule's picks returned over the next 6 and 12 months (equal dollars in each pick, dividends included).</p>
+      ${U ? `<p class="muted small">Sample: ${U.n_total} miners — the ${U.n_core} in the screener plus ${U.backtest_only.length} other listed miners with SEC filings used only here (${esc(U.backtest_only.join(", "))}). ${esc(U.not_available || "")}</p>` : ""}</section>
+    <section class="callout accent"><b>What it says:</b> no screener rule shows a reliable edge in picking stocks — every
+      90% range includes zero, and Value's small edge in the 31 screener companies disappears in the wider sample.
+      The one consistent pattern: miners whose share price <b>needs the metal to rise ≥20%</b> (implied price) trailed their
+      peers by about 20–25% over 12 months in both samples (2022–2026 only, ~4 independent years). The sell rules did no
+      better than random selling at the same rate (see the luck check below); they mainly reduce drawdowns.
+      Timing matters most: after the 2020 crash almost every miner doubled within a year. In ${b.end} the opportunity rule flagged
       ${last.new_picks.length ? esc(last.new_picks.join(", ")) : "nothing"}.</section>
     <section class="card"><div class="card-head"><h2>12 months after each month-end</h2></div>${tbl("12")}</section>
     <section class="card"><div class="card-head"><h2>6 months after each month-end</h2></div>${tbl("6")}</section>
@@ -1617,7 +1667,11 @@ async function renderBacktest() {
       <div class="grid grid-2"><div class="table-wrap"><table class="data"><thead><tr><th>Sell rule</th><th>$1,000 became</th><th>Worst drop</th><th>Sells</th><th>Months in cash</th></tr></thead><tbody>
         ${Object.entries(b.exit_rules.rules).sort((x, y) => y[1].final - x[1].final).map(([k, r]) => `<tr${k === "all_companies" ? ' class="selected"' : ""}>
           <td style="white-space:normal;min-width:200px">${esc(r.label)}</td><td>${money(r.final)}</td><td>${pct(r.worst_drawdown)}</td><td>${r.sells}</td><td>${r.cash_months}</td></tr>`).join("")}
-      </tbody></table></div><div class="chart" id="btExits"></div></div></section>` : ""}
+      </tbody></table></div><div class="chart" id="btExits"></div></div>
+      ${b.exit_rules.random_test ? `<p class="small" style="margin:10px 0 0"><b>Luck check:</b> ${esc(b.exit_rules.random_test.note)}</p>
+      <p class="xs muted" style="margin:4px 0 0">Per rule, share of ${b.exit_rules.random_test.n_random} random rules (same sell rate) that did at least as well:
+        ${Object.entries(b.exit_rules.random_test.rules).map(([k, r]) => `${esc(k)} ${pct(r.p_vs_random)}`).join(" · ")}. Under ~5% would suggest the rule's timing adds something; it is not a guarantee.</p>` : ""}
+      ${b.exit_rules_core ? `<p class="xs muted" style="margin:4px 0 0">Screener only (${U ? U.n_core : 31} companies): ${Object.entries(b.exit_rules_core.rules).sort((x, y) => y[1].final - x[1].final).map(([k, r]) => `${esc(k)} ${money(r.final)}`).join(" · ")}.</p>` : ""}</section>` : ""}
     <section class="card"><div class="card-head"><h2>Read this before trusting it</h2></div>
       <ul class="list small">${b.caveats.map((c) => `<li>${esc(c)}</li>`).join("")}
       <li>The rule thresholds were set before running this test and were not tuned to its results.</li></ul></section>`;

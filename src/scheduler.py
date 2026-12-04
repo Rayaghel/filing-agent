@@ -68,6 +68,7 @@ def run_documents() -> bool:
     ok = _run("documents", ["src.documents"])
     _run("supply", ["src.supply"] + ([] if LLM_API_KEY else ["--no-llm"]))
     _run("smelters", ["src.smelters"])       # satellite heat: only the current month is re-read
+    _run("cycle", ["src.cycle"])             # copper/gold cycle indicators (cheap, daily)
     if os.environ.get("EARTHDATA_TOKEN"):
         _run("mines", ["src.mines"])         # night lights: only months not yet stored
     return ok
@@ -98,6 +99,8 @@ def _loop():
         _run("supply", ["src.supply"] + ([] if LLM_API_KEY else ["--no-llm"]))
     if not (PROCESSED_DIR / "smelters" / "summary.json").exists():
         _run("smelters", ["src.smelters"])
+    if not (PROCESSED_DIR / "cycle" / "gold.json").exists():
+        _run("cycle", ["src.cycle"])
     if _data_outdated():
         run_pipeline()
     if not (state.get("last_documents") or ""):

@@ -9,22 +9,28 @@ Point-in-time rules:
   - commodity long-run prices and forecasts: fitted only on prices up to that month
   - production guidance from filings is NOT used (not available historically)
 
-Known biases (shown in the UI): the company list is today's list (survivorship),
-and XBRL facts may include later restatements of the same period.
+Universe: the 31 live companies plus 14 backtest-only miners (src/universe.py
+BACKTEST_ONLY) = 45. Each month is scored twice: within all 45 ("summary") and within
+the 31 live companies only ("summary_core", what the live screener would have said).
+Significance numbers that respect overlapping months come from src/backtest_stats.py.
+
+Known biases (shown in the UI): the company list is today's list (survivorship: Yahoo
+has no prices for delisted miners), and XBRL facts may include later restatements.
 """
 import json
 import os
 import statistics
 import sys
 import time
-from concurrent.futures import ProcessPoolExecutor
+import random
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from datetime import date
 
-from src import edgar, market
+from src import backtest_stats, edgar, market
 from src.config import PROCESSED_DIR
 from src.forecast import time_travel
 from src.fundamentals import ADR_RATIO, analyze, score_universe
-from src.universe import COMMODITIES, company_list
+from src.universe import BACKTEST_ADR_RATIO, COMMODITIES, backtest_company_list, company_list
 from src.xbrl import company_financials, filed_before, relevant_facts
 
 OUT = PROCESSED_DIR / "backtest.json"
@@ -56,13 +62,20 @@ def load_context() -> dict:
     """Everything the backtest needs, fetched once."""
     tmap = edgar.ticker_map()
     companies, prices, fx = {}, {}, {}
-    for c in company_list():
-        t = c["ticker"]
+    wide = os.environ.get("BACKTEST_UNIVERSE", "wide") != "core"
+    tickers = [c["ticker"] for c in (backtest_company_list() if wide else company_list())]
+
+    def fetch(t):
         try:
-            companies[t] = relevant_facts(edgar.get_company_facts(tmap[t]["cik"]))
-            prices[t] = market.monthly_total_return_series(t)
-        except Exception as e:
+            return t, relevant_facts(edgar.get_company_facts(tmap[t]["cik"])), market.monthly_total_return_series(t)
+        except Exception as e:   # unreachable source or delisted: skip, don't invent data
             print("  skip", t, e)
+            return t, None, None
+
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        for t, facts, pr in ex.map(fetch, tickers):
+            if facts is not None and pr and pr.get("dates"):
+                companies[t], prices[t] = facts, pr
     for ccy in ("CAD", "ZAR", "AUD", "BRL", "GBP"):
         try:
             fx[ccy] = market.monthly_total_return_series(f"{ccy}USD=X")
@@ -71,7 +84,7 @@ def load_context() -> dict:
     hist = {k: {"dates": h["dates"], "close": h["close"]}
             for k in COMMODITIES for h in [market.commodity_history(k)]}
     return {"companies": companies, "prices": prices, "fx": fx, "hist": hist,
-            "cpi": market.fred_series("CPIAUCSL")}
+            "cpi": market.fred_series("CPIAUCSL"), "core": [c["ticker"] for c in company_list()]}
 
 
 def _at(series: dict, month: str, key: str = "close"):
@@ -105,6 +118,7 @@ def _forecasts_as_of(month: str, hist: dict) -> dict:
 
 def _init(ctx):
     _CTX.update(ctx)
+    ADR_RATIO.update(BACKTEST_ADR_RATIO)   # backtest-only ADRs (e.g. BHP = 2 shares)
 
 
 def evaluate_month(month: str) -> dict:
@@ -141,6 +155,10 @@ def evaluate_month(month: str) -> dict:
     if len(analyses) < 8:
         return {"month": month, "n": len(analyses), "skipped": True}
     scores = {s["ticker"]: s for s in score_universe(analyses)}
+    core_set = set(ctx.get("core") or [])
+    core_an = [a for a in analyses if a["ticker"] in core_set]
+    # Scores within the 31 live companies only = what the live screener would have shown
+    core_scores = {s["ticker"]: s for s in score_universe(core_an)} if len(core_an) >= 8 else {}
     try:   # implied commodity price vs that month's spot (src/implied.py), point-in-time
         from src import implied
         imp = implied.compute_universe(analyses)
@@ -163,6 +181,9 @@ def evaluate_month(month: str) -> dict:
                      "opportunity": s["opportunity"], "legacy_score": s["legacy_score"],
                      "legacy_opportunity": s["legacy_opportunity"],
                      "implied_gap": (imp.get(a["ticker"]) or {}).get("implied_vs_spot_pct"),
+                     "core": ({k: core_scores[a["ticker"]][k] for k in ("quality", "value", "score", "opportunity",
+                                                                       "legacy_score", "legacy_opportunity")}
+                              if a["ticker"] in core_scores else None),
                      **{f"r{h}": fwd(a["ticker"], h) for h in HORIZONS}})
     return {"month": month, "n": len(rows), "rows": rows}
 
@@ -225,20 +246,28 @@ EXIT_RULES = {
 }
 
 
-def exit_rule_portfolios(results: list[dict], prices: dict) -> dict:
+def exit_rule_portfolios(results: list[dict], prices: dict, n_random: int = 0) -> dict:
     """$1,000 portfolio: buy every flagged company equally, sell by each rule, rebalance monthly.
 
     Months with no holdings stay in cash (0%). Also returns an all-companies benchmark.
+    A stock that is sold is bought again only after a fresh flag (it must lose the flag first),
+    so a sell is a real sell. With n_random > 0, also runs random sell rules (see below).
     """
     months = [r["month"] for r in results if not r.get("skipped")]
-    rows = {(r["month"], x["ticker"]): x for r in results if not r.get("skipped") for x in r["rows"]}
+    by_month = {r["month"]: r["rows"] for r in results if not r.get("skipped")}
+    rows = {(m, x["ticker"]): x for m, rs in by_month.items() for x in rs}
+    _px = {}
 
     def px(t, m):
-        return _at(prices[t], m, "adj")
+        if (t, m) not in _px:
+            _px[(t, m)] = _at(prices[t], m, "adj")
+        return _px[(t, m)]
 
-    def simulate(rule):
+    def simulate(rule, keep_path=True):
         val, peak_val, worst, pos, cash_months, trades, path = 1000.0, 1000.0, 0.0, {}, 0, 0, []
+        blocked, pos_months = set(), 0
         for i, m in enumerate(months[:-1]):
+            flagged = {x["ticker"] for x in by_month[m] if x["opportunity"]}
             for t in list(pos):
                 p = px(t, m)
                 if p is None:
@@ -246,33 +275,81 @@ def exit_rule_portfolios(results: list[dict], prices: dict) -> dict:
                 pos[t] = max(pos[t], p)
                 if rule(rows.get((m, t)), pos[t], p):
                     del pos[t]
+                    blocked.add(t)
                     trades += 1
-            for (mm, t), x in rows.items():
-                if mm == m and x["opportunity"] and t not in pos and px(t, m):
+            blocked -= {t for t in blocked if t not in flagged}   # flag lost: may be bought on a new flag
+            for t in flagged:
+                if t not in pos and t not in blocked and px(t, m):
                     pos[t] = px(t, m)
             nxt = months[i + 1]
             rets = [px(t, nxt) / px(t, m) - 1 for t in pos if px(t, nxt) and px(t, m)]
+            pos_months += len(pos)
             if rets:
                 val *= 1 + sum(rets) / len(rets)
             else:
                 cash_months += 1
             peak_val = max(peak_val, val)
             worst = min(worst, val / peak_val - 1)
-            path.append({"month": nxt, "value": round(val, 2)})
-        return {"final": val, "worst_drawdown": worst, "cash_months": cash_months, "sells": trades, "path": path}
+            if keep_path:
+                path.append({"month": nxt, "value": round(val, 2)})
+        return {"final": val, "worst_drawdown": worst, "cash_months": cash_months, "sells": trades,
+                "position_months": pos_months, "path": path}
 
     out = {k: {"label": label, **simulate(rule)} for k, (label, rule) in EXIT_RULES.items()}
     val, peak_val, worst, path = 1000.0, 1000.0, 0.0, []
     for i, m in enumerate(months[:-1]):
         nxt = months[i + 1]
-        rets = [px(t, nxt) / px(t, m) - 1 for (mm, t) in rows if mm == m and px(t, nxt) and px(t, m)]
+        rets = [px(x["ticker"], nxt) / px(x["ticker"], m) - 1 for x in by_month[m]
+                if px(x["ticker"], nxt) and px(x["ticker"], m)]
         val *= 1 + sum(rets) / len(rets)
         peak_val = max(peak_val, val)
         worst = min(worst, val / peak_val - 1)
         path.append({"month": nxt, "value": round(val, 2)})
     out["all_companies"] = {"label": "Own all companies equally (benchmark)", "final": val,
                             "worst_drawdown": worst, "cash_months": 0, "sells": 0, "path": path}
-    return {"start": months[0] if months else None, "end": months[-1] if months else None, "rules": out}
+    res = {"start": months[0] if months else None, "end": months[-1] if months else None, "rules": out}
+    if n_random and months:
+        res["random_test"] = _random_exit_test(simulate, out, n_random)
+    return res
+
+
+def _random_exit_test(simulate, out: dict, n: int) -> dict:
+    """Multiple-testing check for the sell rules: how often do RANDOM sells do as well?
+
+    For each sell rule, run `n` random rules that sell each holding with the same monthly
+    probability as that rule (its sells / position-months), same buying and re-buy rules.
+    """
+    hold = out["hold"]["final"]
+    tested = [k for k in EXIT_RULES if k != "hold"]
+    per_rule, finals_by_rule = {}, {}
+    for j, k in enumerate(tested):
+        prob = min(1.0, out[k]["sells"] / max(out[k]["position_months"], 1))
+        rng = random.Random(1000 + j)
+        finals = sorted(simulate(lambda r, peak, cur: rng.random() < prob, keep_path=False)["final"]
+                        for _ in range(n))
+        finals_by_rule[k] = finals
+        per_rule[k] = {
+            "sell_prob_per_month": round(prob, 4),
+            "random_median": round(statistics.median(finals), 2),
+            "random_p5": round(finals[int(0.05 * (n - 1))], 2),
+            "random_p95": round(finals[int(0.95 * (n - 1))], 2),
+            "random_beat_hold": round(sum(f > hold for f in finals) / n, 3),
+            # share of random rules that did at least as well as the real rule (1-sided p)
+            "p_vs_random": round(sum(f >= out[k]["final"] for f in finals) / n, 3),
+        }
+    best_k = max(tested, key=lambda k: out[k]["final"])
+    best_real = out[best_k]["final"]
+    # family-wise: in trial i, the best of the 5 random rules vs the best real rule
+    # finals are sorted per rule, so pair them through a shuffle to keep trials independent
+    rng = random.Random(99)
+    shuffled = {k: rng.sample(finals_by_rule[k], n) for k in tested}
+    fam = sum(max(shuffled[k][i] for k in tested) >= best_real for i in range(n))
+    return {"n_random": n, "rules": per_rule, "best_rule": best_k,
+            "p_best_of_random": round(fam / n, 3),
+            "note": (f"{len(tested)} sell rules were tried on the same data. Random rules that sell each holding "
+                     f"with the same monthly probability as a real rule: {round(100 * statistics.mean(per_rule[k]['random_beat_hold'] for k in tested))}% "
+                     f"of them beat 'never sell'. The best of {len(tested)} random rules matched or beat the best real rule "
+                     f"({best_k}) in {round(100 * fam / n)}% of {n} trials: that is the chance-level for picking a winner this way.")}
 
 
 def _implied_test(results: list[dict]) -> dict | None:
@@ -281,6 +358,16 @@ def _implied_test(results: list[dict]) -> dict | None:
         return implied.backtest_test(results, HORIZONS)
     except Exception as e:
         return {"error": str(e)}
+
+
+def _core_view(results: list[dict]) -> list[dict]:
+    """The same months, scored within the live companies only (as the live screener would)."""
+    out = []
+    for r in results:
+        rows = [{**x, **x["core"]} for x in r.get("rows", []) if x.get("core")]
+        out.append({"month": r["month"], "n": len(rows), "rows": rows} if len(rows) >= 8
+                   else {"month": r["month"], "n": len(rows), "skipped": True})
+    return out
 
 
 def run(start: str = "2017-01", end: str | None = None):
@@ -303,18 +390,37 @@ def run(start: str = "2017-01", end: str | None = None):
             evaluated = list(ex.map(evaluate_month, all_months))
     results = [r for r in evaluated if r["month"] <= end]
     recent = [r for r in evaluated if r["month"] > end]
-    summary = summarize(results)
-    exits = exit_rule_portfolios(results + recent, ctx["prices"])
+    summary = backtest_stats.add_stats(summarize(results))
+    n_random = int(os.environ.get("BACKTEST_RANDOM_EXITS", "300"))
+    exits = exit_rule_portfolios(results + recent, ctx["prices"], n_random=n_random)
+    core_results, core_recent = _core_view(results), _core_view(recent)
+    summary_core = backtest_stats.add_stats(summarize(core_results))
+    exits_core = exit_rule_portfolios(core_results + core_recent, ctx["prices"])
+    core = set(ctx["core"])
+    universe = {"n_total": len(ctx["companies"]), "n_core": len(core & set(ctx["companies"])),
+                "backtest_only": sorted(t for t in ctx["companies"] if t not in core),
+                "not_available": ("Acquired/delisted miners (GG, KL, AUY, TRQ, GPL, SAND, SILV, GATO, PVG, TAHO) "
+                                  "have no Yahoo price history, so they could not be added.")}
     OUT.write_text(json.dumps({
         "generated": date.today().isoformat(), "start": start, "end": end,
         "horizons": list(HORIZONS), "summary": summary, "exit_rules": exits,
+        "universe": universe, "stats_note": backtest_stats.NOTE,
+        "summary_core": {g: {"label": v["label"], "horizons": {h: {k: x for k, x in hv.items() if k != "series"}
+                                                                for h, hv in v["horizons"].items()}}
+                         for g, v in summary_core.items()},
+        "exit_rules_core": {"start": exits_core["start"], "end": exits_core["end"],
+                            "rules": {k: {kk: vv for kk, vv in r.items() if kk != "path"}
+                                      for k, r in exits_core["rules"].items()}},
         "implied_test": _implied_test(results),
         "months": [{"month": r["month"], "n": r["n"],
                     "new_picks": [x["ticker"] for x in r.get("rows", []) if x["opportunity"]],
                     "legacy_picks": [x["ticker"] for x in r.get("rows", []) if x["legacy_opportunity"]]}
                    for r in results],
         "caveats": [
-            "Company list is today's 31 companies (survivorship bias).",
+            f"Company list is today's companies: the {universe['n_core']} in the screener plus "
+            f"{len(universe['backtest_only'])} other listed miners with SEC filings, backtest only "
+            "(survivorship bias: miners acquired or delisted since 2017 have no price history here).",
+            "Revenue mixes (which commodity each company sells) are today's rough estimates, applied to every year.",
             "XBRL facts can include later restatements of past periods.",
             "Production guidance from filings is not used in the backtest.",
             "Returns are dividend-adjusted monthly closes; no trading costs or taxes.",

@@ -1,17 +1,20 @@
 """Your positions and their sell signals.
 
 Each holding gets a status, worst first:
-  SELL    - a backtested exit rule fired:
-              * the opportunity flag is lost (Quality or Value below 60) — best rule
-                in the 2017-2026 backtest
+  SELL    - an exit rule fired:
+              * the opportunity flag is lost (Quality or Value below 60)
               * Value below 40 — the stock is no longer cheap on long-run prices
+            Caution: in the 45-company 2017-2026 backtest, random sells at the same rate did
+            about as well as these rules (see the backtest page "Luck check"). Treat them as
+            risk control (they cut the worst drawdown), not as proven timing.
   REVIEW  - something may have broken the investment case; read before acting:
               * the latest filing shows a guidance cut, a suspended/closed operation,
                 a large impairment or financing stress (read by the LLM, with quotes)
               * high leverage or two years of negative free cash flow
               * a new filing arrived since you bought
   HOLD    - none of the above
-Warnings (not signals): earnings riding a commodity price peak (consider trimming).
+Warnings (not signals): earnings riding a commodity price peak (consider trimming); the share
+price assumes the metal >= 20% above spot (the one screen that held up in the wider backtest).
 
 Holdings are stored as JSON on the data disk; this is a single-user app.
 """
@@ -25,6 +28,7 @@ FILE = DATA_DIR / "holdings.json"
 SELL_VALUE_BELOW = 40
 OPPORTUNITY_MIN = 60
 CYCLE_TRIM = 0.40
+IMPLIED_DEAR = 0.20
 
 
 def load() -> list[dict]:
@@ -109,6 +113,17 @@ def signals(holding: dict, company: dict | None, row: dict | None) -> dict:
         latest = company.get("latest_filing") or {}
         if latest.get("filed") and latest["filed"] > holding["buy_date"]:
             review.append({"rule": "new_filing", "text": f"New {latest.get('form')} filed {latest['filed']} since you bought"})
+    try:   # the share price needs the metal to rise >= 20% (src/implied.py); see the backtest page
+        from src import implied
+        r = implied.for_ticker(holding["ticker"]) or {}
+        g = r.get("implied_vs_spot_pct")
+        if r.get("meaningful") and g is not None and g >= IMPLIED_DEAR:
+            warn.append({"rule": "implied_dear", "text": (
+                f"The share price assumes {r.get('commodity')} about {g:.0%} above today's price. In the 2022-2026 "
+                "backtest, miners priced this way trailed their peers by roughly 20% over the next 12 months "
+                "(consistent but based on ~4 independent years)")})
+    except Exception:
+        pass
     status = "sell" if sell else "review" if review else "hold"
     return {"status": status, "sell": sell, "review": review, "warnings": warn}
 
