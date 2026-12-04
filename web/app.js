@@ -188,6 +188,7 @@ async function route() {
     else if (page === "learn") renderLearn();
     else if (page === "backtest") await renderBacktest();
     else if (page === "holdings") await renderHoldings();
+    else if (page === "picks") await renderPicks();
     else await renderScreener();
   } catch (e) {
     app.innerHTML = `<div class="card empty">Couldn't load this page: ${esc(e.message)}</div>`;
@@ -403,8 +404,8 @@ async function renderCompany(ticker) {
     ${d.flags.length ? `<section class="row">${d.flags.map(flagBadge).join("")}</section>` : ""}
 
     <section class="card" id="reportsCard"><div class="skeleton">Loading reports…</div></section>
-    <section class="card" id="sitesCard" hidden></section>
 
+    <section class="card" id="backboneCard" hidden></section>
     ${valuationCard(d, ccy)}
     <section class="card" id="impliedCard" hidden></section>
     <section class="card" id="costCard" hidden></section>
@@ -549,7 +550,7 @@ async function renderCompany(ticker) {
 
   setupChat(d);
   loadReports(d);
-  loadSites(d);
+  loadBackbone(d);
   loadImplied(d);
   loadCosts(d);
   if (!state.status.static) api("/api/holdings").then((h) => {
@@ -933,6 +934,116 @@ async function renderCommodity(key) {
   loadImpliedTable(key);
   loadCostCurve(key);
   if (["copper", "gold"].includes(key)) loadCycle(key);
+}
+
+/* ---------------- reliable & cheap (src/backbone.py) ---------------- */
+const PICK_SETTINGS = [["strict", "10-year average"], ["middle", "Halfway"], ["today", "Today's prices"]];
+const bbBadge = (bb) => !bb || bb.score === null ? `<span class="badge">—</span>`
+  : `<span class="badge ${bb.label === "Strong" ? "good" : bb.label === "Adequate" ? "watch" : "bad"}">${esc(bb.label)} ${bb.score}</span>`;
+const pcBadge = (x) => !x || x.score === null || x.score === undefined ? `<span class="badge">—</span>`
+  : `<span class="badge ${x.score >= 65 ? "good" : x.score >= 40 ? "watch" : "bad"}">${x.score >= 65 ? "Cheap" : x.score >= 40 ? "Fair" : "Expensive"} ${x.score}</span>`;
+const verdictBadge = (v) => `<span class="badge ${{ reliable_cheap: "good", reliable_cheap_if: "watch", cheap_adequate: "watch", reliable_wait: "", cheap_fragile: "bad", pass: "", unknown: "" }[v.key] || ""}">${esc(v.label)}</span>`;
+const pcLine = (x) => x && x.ev_to_ebitda !== null && x.ev_to_ebitda !== undefined
+  ? `${num(x.ev_to_ebitda, 1)}x EBITDA${x.fcf_yield !== null && x.fcf_yield !== undefined ? ` · FCF yield ${pct(x.fcf_yield, 1)}` : ""}` : esc((x && x.text) || "—");
+
+async function renderPicks() {
+  let S;
+  try { S = await api("/api/picks"); } catch (e) {
+    app.innerHTML = `<div class="card empty">This page needs the live server (it isn't in the read-only snapshot): ${esc(e.message)}</div>`; return;
+  }
+  const T = S.temperature, B = T.broad_market || {};
+  let setting = "strict";
+  try { setting = localStorage.getItem("picksSetting") || "strict"; } catch (e) { /* private mode */ }
+  app.innerHTML = `
+    <section><h1>Reliable &amp; cheap</h1>
+      <p class="muted">Companies with a strong backbone, at a price that is cheap on absolute terms — judged with metal prices
+      back at <b>normal</b> levels, not just today's. Both scores use fixed standards (not a ranking against peers), so if the whole
+      sector is expensive, nothing passes.</p></section>
+    <section class="card"><div class="card-head"><div><h2>Market temperature</h2>
+      <p class="muted small">Is the market inflated? Judge miners on normal metal prices when metals are far above their long-run averages.</p></div>
+      <span class="badge ${T.inflated ? "bad" : "good"}">${esc(T.label)}</span></div>
+      <div class="grid grid-4">
+        ${Object.entries(T.metals || {}).map(([k, m]) => stat(`${k[0].toUpperCase() + k.slice(1)} vs 10-yr average`, `${m.premium > 0 ? "+" : ""}${pct(m.premium, 0)}`,
+          `spot ${num(m.spot, m.spot > 100 ? 0 : 2)} vs ${num(m.long_run, m.long_run > 100 ? 0 : 2)} (inflation-adjusted)`)).join("")}
+        ${stat("Cheap at today's prices", `${T.cheap_today} of ${T.n}`, `only ${T.cheap_strict} at long-run prices`)}
+      </div>
+      <ul class="list small" style="margin-top:10px">${(T.lines || []).map((l) => `<li>${esc(l)}</li>`).join("")}
+        ${B.text ? `<li>${esc(B.text)} <span class="muted">(${esc(B.source || "")}, ${esc(B.as_of || "")})</span></li>` : ""}
+        ${S.treasury ? `<li>A 10-year US Treasury pays ${pct(S.treasury, 2)} risk-free: a stock's free-cash-flow yield should beat that by a margin.</li>` : ""}</ul>
+    </section>
+    <section class="card"><div class="card-head"><div><h2>Every company, on fixed standards</h2>
+      <p class="muted small">Pick what "normal" metal prices mean. The strict setting (10-year inflation-adjusted average) is the safest test; today's prices flatter everyone near a price peak.</p></div>
+      <div class="seg" id="pickSeg">${PICK_SETTINGS.map(([k, l]) => `<button data-k="${k}" class="${k === setting ? "on" : ""}">${l}</button>`).join("")}</div></div>
+      <div id="pickTable"></div>
+    </section>
+    <section class="card"><div class="card-head"><h2>How it works</h2></div>
+      <div class="grid grid-2 small">
+        <div><b>Backbone</b> (can it be relied on through a bad patch?)<ul class="list">
+          <li>Balance sheet (30%): net debt ÷ EBITDA with metals at their 10-year average; net cash scores 100.</li>
+          <li>Survives low metal prices (30%): the stricter of the unit-cost margin (AISC/C1 from filings) and the company-wide EBITDA margin, at 10-year-average prices.</li>
+          <li>Track record (25%): years of positive free cash flow and profit, last 8 years.</li>
+          <li>Share discipline (15%): share-count growth over 5 years (dilution, incl. share-funded takeovers).</li>
+          <li><b>Strong</b> = ${S.thresholds.strong_backbone}+ and none of the first three below 35.</li></ul></div>
+        <div><b>Price check</b> (cheap on absolute terms?)<ul class="list">
+          <li>EV ÷ EBITDA (60%): 6x scores 75, 8x 50, 10x 30, 14x 10.</li>
+          <li>Free-cash-flow yield minus the 10-year Treasury yield (40%).</li>
+          <li><b>Cheap</b> = ${S.thresholds.cheap}+. <b>Buy below</b> = the share price at which EV ÷ EBITDA would be ${S.thresholds.cheap_multiple}x at the chosen metal prices.</li>
+          <li>EBITDA at other metal prices moves in proportion to each metal's share of revenue, with costs held at trailing levels.</li></ul></div>
+      </div>
+      <p class="xs muted" style="margin-top:8px">This describes value and resilience today; it is not a forecast. In this app's backtest, cheapness alone has not reliably beaten owning every miner (see the Backtest page). Royalty companies often lack EBITDA in the XBRL data, so they show "not enough data". Figures come from SEC XBRL filings and may lag the latest quarter.</p>
+    </section>`;
+  const draw = () => {
+    const rows = [...S.rows].sort((a, b) => {
+      const ka = (a.backbone.strong && (a.price_check[setting].score ?? 0) >= 65 ? 0 : a.backbone.strong ? 1 : (a.price_check[setting].score ?? 0) >= 65 ? 2 : 3);
+      const kb = (b.backbone.strong && (b.price_check[setting].score ?? 0) >= 65 ? 0 : b.backbone.strong ? 1 : (b.price_check[setting].score ?? 0) >= 65 ? 2 : 3);
+      return ka - kb || (b.price_check[setting].score ?? -1) - (a.price_check[setting].score ?? -1);
+    });
+    $("#pickTable").innerHTML = `<div class="table-wrap"><table class="data"><thead><tr><th>Company</th><th>Backbone</th><th>Price check</th><th>Valuation at these prices</th><th>Buy below</th><th>Verdict (strict test)</th></tr></thead><tbody>
+      ${rows.map((r) => { const x = r.price_check[setting] || {}, bb = r.backbone;
+        const both = bb.strong && (x.score ?? 0) >= 65;
+        return `<tr${both ? ' class="selected"' : ""}><td style="white-space:normal;min-width:170px"><a href="#/company/${r.ticker}"><b>${esc(r.ticker)}</b></a> ${esc(r.name || "")}<div class="xs muted">${esc(r.main_commodity || "")}${r.cycle_premium !== null && r.cycle_premium !== undefined ? ` · metal ${r.cycle_premium > 0 ? "+" : ""}${pct(r.cycle_premium, 0)} vs 10-yr avg` : ""}</div></td>
+          <td style="white-space:normal;min-width:170px">${bbBadge(bb)}${bb.weakest ? `<div class="xs muted">Weakest: ${esc(bb.weakest.label)} — ${esc(bb.weakest.text)}</div>` : ""}${bb.holes && bb.holes.length ? `<div class="xs neg">Hole: ${esc(bb.holes.join(", "))}</div>` : ""}</td>
+          <td>${pcBadge(x)}</td>
+          <td class="small" style="white-space:normal;min-width:150px">${pcLine(x)}</td>
+          <td class="num">${x.buy_below ? `${num(x.buy_below, 2)}<div class="xs muted">price ${num(r.price, 2)} (${x.upside_to_buy_below > 0 ? "+" : ""}${pct(x.upside_to_buy_below, 0)})</div>` : `<span class="muted small">—</span>`}</td>
+          <td style="white-space:normal;min-width:180px">${verdictBadge(r.verdict)}<div class="xs muted">${esc(r.verdict.text || "")}</div></td></tr>`; }).join("")}
+      </tbody></table></div>
+      <p class="xs muted" style="margin-top:6px">Highlighted: strong backbone and cheap at "${esc(S.settings[setting])}". The verdict column always uses the strict test.</p>`;
+  };
+  draw();
+  $("#pickSeg").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
+    setting = b.dataset.k;
+    try { localStorage.setItem("picksSetting", setting); } catch (e) { /* ignore */ }
+    $("#pickSeg").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+    draw();
+  }));
+}
+
+async function loadBackbone(d) {
+  const box = $("#backboneCard");
+  if (!box || state.status.static) return;
+  let r;
+  try { r = await api(`/api/company/${d.ticker}/backbone`); } catch (e) { return; }
+  const bb = r.backbone, pc = r.price_check;
+  box.hidden = false;
+  box.innerHTML = `
+    <div class="card-head"><div><h2>Backbone &amp; price check</h2>
+      <p class="muted small">Fixed standards, judged with metal prices back at normal levels — not just today's. <a href="#/picks">Compare all companies →</a></p></div>
+      ${verdictBadge(r.verdict)}</div>
+    <div class="callout">${esc(r.verdict.text || "")}</div>
+    <div class="grid grid-2" style="margin-top:10px">
+      <div><div class="row" style="justify-content:space-between"><b>Backbone</b>${bbBadge(bb)}</div>
+        <div class="table-wrap"><table class="data"><tbody>
+        ${Object.values(bb.components).map((c) => `<tr><td style="white-space:normal">${esc(c.label)} <span class="xs muted">${Math.round(c.weight * 100)}%</span><div class="xs muted">${esc(c.text)}</div></td>
+          <td class="num ${c.score !== null && c.score < 35 ? "neg" : ""}">${c.score ?? "—"}</td></tr>`).join("")}
+        </tbody></table></div></div>
+      <div><b>Price check</b>
+        <div class="table-wrap"><table class="data"><thead><tr><th>Metal prices</th><th>Score</th><th>Valuation</th><th>Buy below</th></tr></thead><tbody>
+        ${PICK_SETTINGS.map(([k, l]) => { const x = pc[k] || {}; return `<tr><td>${l}</td><td>${pcBadge(x)}</td><td class="small" style="white-space:normal">${pcLine(x)}</td>
+          <td class="num">${x.buy_below ? num(x.buy_below, 2) : "—"}</td></tr>`; }).join("")}
+        </tbody></table></div>
+        <p class="xs muted">Share price now ${num(r.price, 2)}. Buy below = the price at which EV ÷ EBITDA would be 6x with metals at that level.${r.cycle_premium !== null && r.cycle_premium !== undefined ? ` Its main metal is ${r.cycle_premium > 0 ? "+" : ""}${pct(r.cycle_premium, 0)} vs its 10-year average.` : ""}</p></div>
+    </div>`;
 }
 
 /* ---------------- market cycle: what we can measure ---------------- */
@@ -1629,7 +1740,7 @@ async function drawTimeTravel(key, monthsBack, dp) {
 async function renderBacktest() {
   const b = await api("/api/backtest");
   const S = b.summary, SC = b.summary_core || null, U = b.universe || null;
-  const groups = ["new", "value_only", "quality_only", "legacy", "top5_new", ...["implied_cheap", "implied_dear"].filter((g) => S[g]), "universe"];
+  const groups = ["new", "value_only", "quality_only", "legacy", "top5_new", ...["reliable_cheap", "reliable_cheap_mid", "strong_backbone", "cheap_today_only", "implied_cheap", "implied_dear"].filter((g) => S[g]), "universe"];
   const tbl = (h) => `<div class="table-wrap"><table class="data"><thead><tr><th>Rule</th><th>Months with picks</th><th>Avg picks</th>
       <th>Avg return</th><th>Median</th><th>vs all companies</th><th>90% range</th><th>p</th><th>Beat all</th>${SC ? `<th>Screener only (${U ? U.n_core : 31})</th>` : ""}</tr></thead><tbody>
     ${groups.map((g) => { const x = S[g].horizons[h], st = x.stats || {}, sgn = (v) => (v > 0 ? "+" : "") + pct(v, 1);

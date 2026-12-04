@@ -84,7 +84,15 @@ def load_context() -> dict:
     hist = {k: {"dates": h["dates"], "close": h["close"]}
             for k in COMMODITIES for h in [market.commodity_history(k)]}
     return {"companies": companies, "prices": prices, "fx": fx, "hist": hist,
-            "cpi": market.fred_series("CPIAUCSL"), "core": [c["ticker"] for c in company_list()]}
+            "cpi": market.fred_series("CPIAUCSL"), "core": [c["ticker"] for c in company_list()],
+            "dgs10": _safe_fred("DGS10")}
+
+
+def _safe_fred(sid: str) -> dict:
+    try:
+        return market.fred_series(sid)
+    except Exception:
+        return {"dates": [], "close": []}
 
 
 def _at(series: dict, month: str, key: str = "close"):
@@ -165,6 +173,14 @@ def evaluate_month(month: str) -> dict:
     except Exception:
         imp = {}
 
+    try:   # backbone + absolute price check (src/backbone.py); unit costs aren't point-in-time,
+        from src import backbone  # so the low-price margin uses the EBITDA-margin test only
+        ty = _at(ctx.get("dgs10") or {"dates": [], "close": []}, month)
+        ty = ty / 100 if ty is not None else None
+        bbs = {a["ticker"]: backbone.evaluate(a, ty, None) for a in analyses}
+    except Exception:
+        bbs = {}
+
     def fwd(t, h):
         pr = ctx["prices"][t]
         a0, a1 = _at(pr, month, "adj"), None
@@ -181,6 +197,10 @@ def evaluate_month(month: str) -> dict:
                      "opportunity": s["opportunity"], "legacy_score": s["legacy_score"],
                      "legacy_opportunity": s["legacy_opportunity"],
                      "implied_gap": (imp.get(a["ticker"]) or {}).get("implied_vs_spot_pct"),
+                     "bb_strong": ((bbs.get(a["ticker"]) or {}).get("backbone") or {}).get("strong"),
+                     "pc_strict": (((bbs.get(a["ticker"]) or {}).get("price_check") or {}).get("strict") or {}).get("score"),
+                     "pc_middle": (((bbs.get(a["ticker"]) or {}).get("price_check") or {}).get("middle") or {}).get("score"),
+                     "pc_today": (((bbs.get(a["ticker"]) or {}).get("price_check") or {}).get("today") or {}).get("score"),
                      "core": ({k: core_scores[a["ticker"]][k] for k in ("quality", "value", "score", "opportunity",
                                                                        "legacy_score", "legacy_opportunity")}
                               if a["ticker"] in core_scores else None),
@@ -202,6 +222,14 @@ GROUPS = {
                       lambda r, rows: r.get("implied_gap") is not None and r["implied_gap"] <= -0.20),
     "implied_dear": ("Implied commodity price ≥ 20% above spot (market needs a rise)",
                      lambda r, rows: r.get("implied_gap") is not None and r["implied_gap"] >= 0.20),
+    # Reliable & cheap (src/backbone.py): fixed-standard backbone + absolute price check
+    "reliable_cheap": ("Reliable & cheap: strong backbone, cheap at 10-yr-average metal prices",
+                       lambda r, rows: bool(r.get("bb_strong")) and (r.get("pc_strict") or 0) >= 65),
+    "reliable_cheap_mid": ("Strong backbone, cheap at halfway metal prices",
+                           lambda r, rows: bool(r.get("bb_strong")) and (r.get("pc_middle") or 0) >= 65),
+    "cheap_today_only": ("Cheap at today's prices but NOT at 10-yr-average prices (cycle trap)",
+                         lambda r, rows: (r.get("pc_today") or 0) >= 65 and (r.get("pc_strict") or 0) < 40),
+    "strong_backbone": ("Strong backbone (any price)", lambda r, rows: bool(r.get("bb_strong"))),
 }
 
 

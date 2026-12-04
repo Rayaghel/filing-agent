@@ -213,6 +213,26 @@ def supply_smelters():
     return _read(PROCESSED_DIR / "smelters" / "summary.json")
 
 
+@app.get("/api/picks")
+def picks():
+    """Reliable & cheap: backbone (fixed standards) + price check at three metal-price assumptions,
+    plus market temperature (src/backbone.py)."""
+    from src import backbone
+    try:
+        return backbone.summary()
+    except Exception as e:
+        raise HTTPException(503, f"Not available yet: {e}")
+
+
+@app.get("/api/company/{ticker}/backbone")
+def company_backbone(ticker: str):
+    from src import backbone
+    r = backbone.for_ticker(ticker)
+    if r is None:
+        raise HTTPException(404, f"No data for {ticker}")
+    return r
+
+
 @app.get("/api/cycle/{key}")
 def cycle_indicators(key: str):
     """Physical-market state for copper/gold: curve, inventories, positioning, real yields..."""
