@@ -247,7 +247,8 @@ def summarize(months: list[dict]) -> dict:
                 uni = [r[f"r{h}"] for r in m["rows"] if r[f"r{h}"] is not None]
                 if rets and uni:
                     series.append({"month": m["month"], "ret": statistics.mean(rets), "n": len(rets),
-                                   "excess": statistics.mean(rets) - statistics.mean(uni)})
+                                   "excess": statistics.mean(rets) - statistics.mean(uni),
+                                   "uni": statistics.mean(uni)})
             per_h[str(h)] = {
                 "months_with_picks": len(series),
                 "avg_return": statistics.mean(s["ret"] for s in series) if series else None,
@@ -256,6 +257,10 @@ def summarize(months: list[dict]) -> dict:
                 "beat_universe_rate": (sum(s["excess"] > 0 for s in series) / len(series)) if series else None,
                 "avg_picks": statistics.mean(s["n"] for s in series) if series else None,
                 "positive_rate": (sum(s["ret"] > 0 for s in series) / len(series)) if series else None,
+                # downside: periods in which the whole universe lost money — does the rule lose less?
+                "down_market": (lambda d: {"n": len(d), "picks": statistics.mean(s["ret"] for s in d),
+                                           "all": statistics.mean(s["uni"] for s in d)} if d else None)(
+                    [s for s in series if s["uni"] < 0]),
                 "series": series,
             }
         out[g] = {"label": label, "horizons": per_h}

@@ -990,7 +990,10 @@ async function renderPicks() {
           <li><b>Cheap</b> = ${S.thresholds.cheap}+. <b>Buy below</b> = the share price at which EV ÷ EBITDA would be ${S.thresholds.cheap_multiple}x at the chosen metal prices.</li>
           <li>EBITDA at other metal prices moves in proportion to each metal's share of revenue, with costs held at trailing levels.</li></ul></div>
       </div>
-      <p class="xs muted" style="margin-top:8px">This describes value and resilience today; it is not a forecast. In this app's backtest, cheapness alone has not reliably beaten owning every miner (see the Backtest page). Royalty companies often lack EBITDA in the XBRL data, so they show "not enough data". Figures come from SEC XBRL filings and may lag the latest quarter.</p>
+      <p class="xs muted" style="margin-top:8px">This describes value and resilience today; it is not a forecast. Backtest 2017–2026 (45 miners, rebuilt point-in-time each month):
+      "reliable &amp; cheap" picks roughly matched owning every miner on average (12-month excess −4% across 45 companies, +3% within the 31 here; neither statistically different from zero),
+      but in the 12-month periods when miners as a whole lost money they lost about a third less (−9% vs −14%). Stocks cheap only at today's metal prices did
+      better during the 2017–2026 metals boom and fell harder in downturns. So the screen is for resilience, not for beating the market. See the Backtest page. Royalty companies often lack EBITDA in the XBRL data, so they show "not enough data". Figures come from SEC XBRL filings and may lag the latest quarter.</p>
     </section>`;
   const draw = () => {
     const rows = [...S.rows].sort((a, b) => {
@@ -1742,7 +1745,7 @@ async function renderBacktest() {
   const S = b.summary, SC = b.summary_core || null, U = b.universe || null;
   const groups = ["new", "value_only", "quality_only", "legacy", "top5_new", ...["reliable_cheap", "reliable_cheap_mid", "strong_backbone", "cheap_today_only", "implied_cheap", "implied_dear"].filter((g) => S[g]), "universe"];
   const tbl = (h) => `<div class="table-wrap"><table class="data"><thead><tr><th>Rule</th><th>Months with picks</th><th>Avg picks</th>
-      <th>Avg return</th><th>Median</th><th>vs all companies</th><th>90% range</th><th>p</th><th>Beat all</th>${SC ? `<th>Screener only (${U ? U.n_core : 31})</th>` : ""}</tr></thead><tbody>
+      <th>Avg return</th><th>Median</th><th>vs all companies</th><th>90% range</th><th>p</th><th>Beat all</th><th title="Average return of the picks over the periods in which all companies together lost money">When all miners fell</th>${SC ? `<th>Screener only (${U ? U.n_core : 31})</th>` : ""}</tr></thead><tbody>
     ${groups.map((g) => { const x = S[g].horizons[h], st = x.stats || {}, sgn = (v) => (v > 0 ? "+" : "") + pct(v, 1);
       const c = SC && SC[g] && SC[g].horizons[h];
       return `<tr${g === "new" ? ' class="selected"' : ""}><td style="white-space:normal;min-width:220px">${esc(S[g].label)}</td>
@@ -1750,7 +1753,8 @@ async function renderBacktest() {
       <td class="${x.avg_excess_vs_universe < 0 ? "neg" : ""}">${g === "universe" ? "—" : sgn(x.avg_excess_vs_universe)}</td>
       <td style="white-space:nowrap">${g === "universe" || st.lo90 == null ? "—" : `${sgn(st.lo90)} to ${sgn(st.hi90)}`}</td>
       <td title="${st.p_range ? `p over the ${h} possible start months: ${st.p_range[0]}–${st.p_range[1]}; ~${st.nonoverlap_n} independent periods` : ""}">${g === "universe" || st.p == null ? "—" : (st.p < 0.05 ? `<b>${num(st.p, 2)}</b>` : num(st.p, 2))}</td>
-      <td>${g === "universe" ? "—" : pct(x.beat_universe_rate)}</td>${SC ? `<td>${g === "universe" || !c || c.avg_excess_vs_universe == null ? "—" : `${sgn(c.avg_excess_vs_universe)}${c.stats && c.stats.p != null ? ` <span class="muted">(p ${num(c.stats.p, 2)})</span>` : ""}`}</td>` : ""}</tr>`; }).join("")}
+      <td>${g === "universe" ? "—" : pct(x.beat_universe_rate)}</td>
+      <td style="white-space:nowrap">${x.down_market ? `<span class="${x.down_market.picks < x.down_market.all ? "neg" : ""}">${pct(x.down_market.picks, 1)}</span> <span class="muted xs">vs ${pct(x.down_market.all, 1)} (${x.down_market.n})</span>` : "—"}</td>${SC ? `<td>${g === "universe" || !c || c.avg_excess_vs_universe == null ? "—" : `${sgn(c.avg_excess_vs_universe)}${c.stats && c.stats.p != null ? ` <span class="muted">(p ${num(c.stats.p, 2)})</span>` : ""}`}</td>` : ""}</tr>`; }).join("")}
     </tbody></table></div>
     <p class="xs muted" style="margin:8px 0 0">${esc(b.stats_note || "")}${SC ? ` Screener only: the same test scored within the ${U ? U.n_core : 31} screener companies only, as the live screener ranks them.` : ""}</p>`;
   const last = b.months.at(-1) || { new_picks: [] };
@@ -1763,6 +1767,9 @@ async function renderBacktest() {
       The one consistent pattern: miners whose share price <b>needs the metal to rise ≥20%</b> (implied price) trailed their
       peers by about 20–25% over 12 months in both samples (2022–2026 only, ~4 independent years). The sell rules did no
       better than random selling at the same rate (see the luck check below); they mainly reduce drawdowns.
+      <b>Reliable &amp; cheap</b> (strong backbone, cheap at 10-year-average metal prices) roughly matched owning every miner on average,
+      but lost about a third less in the periods when miners fell — it buys resilience, not extra return. Stocks cheap only at
+      today's prices did better in the 2017–2026 metals boom and worse in the downturns.
       Timing matters most: after the 2020 crash almost every miner doubled within a year. In ${b.end} the opportunity rule flagged
       ${last.new_picks.length ? esc(last.new_picks.join(", ")) : "nothing"}.</section>
     <section class="card"><div class="card-head"><h2>12 months after each month-end</h2></div>${tbl("12")}</section>
