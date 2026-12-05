@@ -17,7 +17,7 @@
   /* Ink */
   --text-primary: #191919;
   --text-secondary: #666666;
-  --text-tertiary: #8a8a8a;
+  --text-tertiary: #6e6e6e; /* 4.5:1 or more on every light surface */
   /* Brand accent (copper) — used for interactive affordances, never for data */
   --accent: #b5562a;
   --accent-hover: #9a4520;
@@ -50,7 +50,7 @@
     color-scheme: dark;
     --page: #0b0b0b; --surface-1: #191919; --surface-2: #222222;
     --border: rgba(255,255,255,.10); --border-strong: rgba(255,255,255,.18);
-    --text-primary: #efefef; --text-secondary: #9c9c9c; --text-tertiary: #7a7a7a;
+    --text-primary: #efefef; --text-secondary: #9c9c9c; --text-tertiary: #8f8f8f;
     --accent: #e0814f; --accent-hover: #ee9566; --accent-soft: #3a241a;
     --good-ink: #53c556; --good-soft: #13301a; --warning-ink: #fbb315; --warning-soft: #3a2e10;
     --critical-ink: #f07a7b; --critical-soft: #3c1a1a;
@@ -65,7 +65,7 @@
   color-scheme: dark;
   --page: #0b0b0b; --surface-1: #191919; --surface-2: #222222;
   --border: rgba(255,255,255,.10); --border-strong: rgba(255,255,255,.18);
-  --text-primary: #efefef; --text-secondary: #9c9c9c; --text-tertiary: #7a7a7a;
+  --text-primary: #efefef; --text-secondary: #9c9c9c; --text-tertiary: #8f8f8f;
   --accent: #e0814f; --accent-hover: #ee9566; --accent-soft: #3a241a;
   --good-ink: #53c556; --good-soft: #13301a; --warning-ink: #fbb315; --warning-soft: #3a2e10;
   --critical-ink: #f07a7b; --critical-soft: #3c1a1a;

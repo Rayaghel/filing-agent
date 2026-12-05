@@ -1,0 +1,26 @@
+# Design check: Impeccable (github.com/pbakaus/impeccable) scans the front-end code on every pull request and on main,
+# and marks generic "AI-made" design patterns (gradient blobs, glows, nested cards, low-contrast text and similar)
+# on the lines where they appear. A finding turns the check red.
+# Run the same check yourself with: npx impeccable@4.13.2 detect web
+# To scan the rendered pages too, start the app and run: npx impeccable@4.13.2 detect http://localhost:PORT
+name: Design check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  impeccable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Scan for AI design patterns
+        run: npx --yes impeccable@4.13.2 detect --github web
