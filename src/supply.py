@@ -217,6 +217,13 @@ def icsg_update(since: str = "2015-01-01", use_llm: bool = True) -> list[dict]:
     return sorted(have.values(), key=lambda r: r["released"])
 
 
+def icsg_unread(recs: list[dict]) -> list[dict]:
+    """Published releases newer than the latest one we managed to read (oldest first)."""
+    latest = max((r["released"] for r in recs), default="")
+    return [{"released": r["released"], "url": f"https://icsg.org/?wpdmdl={r['id']}"}
+            for r in icsg_releases() if r["released"] > latest]
+
+
 # ---------------------------------------------------------------- monthly panel
 
 def _month_end(series: dict) -> dict[str, float]:
@@ -316,6 +323,7 @@ def refresh(use_llm: bool = True) -> dict:
                                         "month_balance_kt", "mine_production_yoy_pct", "refined_production_yoy_pct",
                                         "usage_yoy_pct", "china_usage_yoy_pct", "exchange_stocks_t", "evidence")}
                  | {"url": f"https://icsg.org/?wpdmdl={r['id']}"} for r in recs[-24:]],
+        "icsg_unread": icsg_unread(recs),
         "notes": [
             "LME stocks: daily via westmetall.com. Shanghai (SHFE): weekly, available to Nov 2025 "
             "(the exchange moved its files after that).",

@@ -1246,6 +1246,7 @@ async function loadSupply() {
     <div class="grid grid-2">
       <div><h3>Exchange warehouse stocks (thousand tonnes)</h3><div class="chart" id="stocksChart" style="height:260px"></div></div>
       <div><h3>ICSG monthly releases</h3>
+        ${(S.icsg_unread || []).length ? `<p class="small"><span class="badge watch">not up to date</span> Published but not read yet: ${S.icsg_unread.map((r) => `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.released)}</a>`).join(", ")}. The ICSG figures here are from the previous release; the site tries again every day.</p>` : ""}
         <div class="table-wrap" style="max-height:300px;overflow:auto"><table class="data"><thead><tr><th>Data to</th><th>YTD balance</th><th>Last year</th><th>Single month</th><th>Exchange stocks</th></tr></thead><tbody>
         ${I.slice().reverse().map((r) => `<tr><td><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.data_month)}</a></td>
           <td class="${r.ytd_balance_kt < 0 ? "neg" : ""}">${kt(r.ytd_balance_kt)}</td><td>${kt(r.prev_year_ytd_balance_kt)}</td>
